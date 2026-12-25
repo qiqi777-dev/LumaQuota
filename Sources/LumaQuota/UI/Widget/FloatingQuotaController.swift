@@ -16,11 +16,27 @@ final class FloatingQuotaController {
     private var retractTimer: Timer?
     private var drawerCloseTimer: Timer?
     private var alertAckTimer: Timer?
+    private var expandedUnmountTimer: Timer?
+    private var pointerIdleTimer: Timer?
+
+    // Live mid-flight spring interpolation & pointer tracking (100% interruptible hover/retract/drawer!)
+    private var morphStartTime: CFTimeInterval = 0
+    private var morphFromMode: WidgetVisualMode = .compactOrb
+    private var morphFromSize: CGSize = .zero
+    private var morphToSize: CGSize = .zero
+    private var morphFromOffsetX: CGFloat = 0
+    private var morphToOffsetX: CGFloat = 0
+    private var drawerCloseStartTime: CFTimeInterval = 0
+    private var drawerAnimatingClosed: Bool = false
+    private var isContextMenuTracking: Bool = false
+    private var localMouseMonitor: Any?
+    private var globalMouseMonitor: Any?
 
     // Fixed transparent Metal canvas — accommodates up to 1.25x scaled Expanded Card (~380pt) and Orb+Drawer (~350pt) with generous 34pt shadow margin!
     private let canvasSize = CGSize(width: 500, height: 680)
     private let shadowMargin: CGFloat = 34
     private let edgeSnapThreshold: CGFloat = 16
+    private let drawerTuckOverlap: CGFloat = 24
 
     init(
         store: QuotaStore,
@@ -46,7 +62,9 @@ final class FloatingQuotaController {
 
     func hide() {
         cancelTimers()
+        stopPointerMonitor()
         resetAllHoverAndDrawerState()
+        store.isExpandedLayerMounted = false
         panel?.orderOut(nil)
     }
 
@@ -59,30 +77,96 @@ final class FloatingQuotaController {
         store.orbHoverTarget = .none
         store.activeDrawerTarget = .none
         store.isHoveringDrawer = false
+        drawerAnimatingClosed = false
 
         switch store.visualMode {
         case .expandedCard:
             store.isSortingExpanded = false
             store.expandedSlotHint = nil
-            if store.settings.edgeAutoHideEnabled && store.settings.dockedEdge != .none && !store.isHoveringOrb {
-                store.visualMode = .edgeSliver
-            } else {
-                store.visualMode = .compactOrb
-            }
-            // Restore exact persisted anchor after any temporary expanded-card screen clamp
+            // Restore exact persisted anchor BEFORE computing cursor-in-orb check so docked collapse is 100% accurate
             applyPanelPositionFromAnchor()
+            let mouseInOrb: Bool = {
+                guard let panel else { return store.isHoveringOrb }
+                let orbSz = shellSize(for: .compactOrb)
+                let offX = edgeOffsetX(for: .compactOrb)
+                let innerMinX = panel.frame.origin.x + shadowMargin
+                let innerMaxX = panel.frame.origin.x + canvasSize.width - shadowMargin
+                let innerMinY = panel.frame.origin.y + shadowMargin
+                let innerMaxY = panel.frame.origin.y + canvasSize.height - shadowMargin
+                let minX = (store.settings.anchorRight ? (innerMaxX - orbSz.width) : innerMinX) + offX
+                let maxY = store.settings.anchorTop ? innerMaxY : (innerMinY + orbSz.height)
+                let orbRect = NSRect(x: minX, y: maxY - orbSz.height, width: orbSz.width, height: orbSz.height)
+                return orbRect.insetBy(dx: -4, dy: -4).contains(NSEvent.mouseLocation)
+            }()
+            store.isHoveringOrb = mouseInOrb
+            let nextMode: WidgetVisualMode =
+                (store.settings.edgeAutoHideEnabled && store.settings.dockedEdge != .none && !mouseInOrb)
+                ? .edgeSliver
+                : .compactOrb
+            transitionVisualMode(to: nextMode)
+            // Keep expanded layer mounted briefly while its fast 75ms fade-out finishes, then unmount for 0% idle overhead
+            expandedUnmountTimer?.invalidate()
+            expandedUnmountTimer = scheduleCommonTimer(interval: 0.22) { [weak self] in
+                guard let self, self.store.visualMode != .expandedCard else { return }
+                self.store.isExpandedLayerMounted = false
+            }
+            if nextMode == .compactOrb {
+                startPointerMonitorIfNeeded()
+                scheduleEdgeRetractIfNeeded()
+            } else {
+                startPointerMonitorIfNeeded()
+                schedulePointerIdleStop(after: 0.42)
+            }
         case .compactOrb, .edgeSliver:
+            expandedUnmountTimer?.invalidate()
+            expandedUnmountTimer = nil
+            stopPointerMonitor()
             store.now = Date()
             store.acknowledgeAllAlerts()
-            store.visualMode = .expandedCard
+            if store.expandedCardSize.height < 120 {
+                store.expandedCardSize = CGSize(width: store.expandedCardWidth, height: store.estimatedExpandedCardHeight)
+            }
+            store.isExpandedLayerMounted = true
+            transitionVisualMode(to: .expandedCard)
             store.refreshUnpinnedIfStale()
             ensureExpandedCardFitsOnScreen()
         }
     }
 
+    /// Central mode transition recorder so live-pointer hit-testing knows the exact animated frame at every millisecond!
+    private func transitionVisualMode(to nextMode: WidgetVisualMode, recordMorph: Bool = true) {
+        let prevMode = store.visualMode
+        guard prevMode != nextMode else { return }
+
+        if recordMorph {
+            let now = CACurrentMediaTime()
+            morphFromMode = prevMode
+            morphFromSize = interpolatedVisualShellSize(at: now)
+            morphFromOffsetX = interpolatedEdgeOffsetX(at: now)
+            morphStartTime = now
+        } else {
+            morphStartTime = 0
+        }
+
+        store.lastVisualMode = prevMode
+        store.visualMode = nextMode
+
+        if recordMorph {
+            morphToSize = shellSize(for: nextMode)
+            morphToOffsetX = edgeOffsetX(for: nextMode)
+        } else {
+            morphFromSize = shellSize(for: nextMode)
+            morphToSize = morphFromSize
+            morphFromOffsetX = edgeOffsetX(for: nextMode)
+            morphToOffsetX = morphFromOffsetX
+        }
+    }
+
     func snapToScreenPreset(_ preset: ScreenPositionPreset) {
         cancelTimers()
+        stopPointerMonitor()
         resetAllHoverAndDrawerState()
+        store.isExpandedLayerMounted = false
         guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
         let vf = screen.visibleFrame
 
@@ -95,7 +179,7 @@ final class FloatingQuotaController {
                 s.anchorX = Double(vf.maxX)
                 s.anchorY = Double(vf.maxY - 140)
             }
-            store.visualMode = store.settings.edgeAutoHideEnabled ? .edgeSliver : .compactOrb
+            transitionVisualMode(to: store.settings.edgeAutoHideEnabled ? .edgeSliver : .compactOrb, recordMorph: false)
 
         case .dockLeftEdge:
             store.updateSettings(disableAnimation: true) { s in
@@ -105,7 +189,7 @@ final class FloatingQuotaController {
                 s.anchorX = Double(vf.minX)
                 s.anchorY = Double(vf.maxY - 140)
             }
-            store.visualMode = store.settings.edgeAutoHideEnabled ? .edgeSliver : .compactOrb
+            transitionVisualMode(to: store.settings.edgeAutoHideEnabled ? .edgeSliver : .compactOrb, recordMorph: false)
 
         case .topRightFloating:
             store.updateSettings(disableAnimation: true) { s in
@@ -115,7 +199,7 @@ final class FloatingQuotaController {
                 s.anchorX = Double(vf.maxX - 24)
                 s.anchorY = Double(vf.maxY - 140)
             }
-            store.visualMode = .compactOrb
+            transitionVisualMode(to: .compactOrb, recordMorph: false)
 
         case .bottomRightFloating:
             store.updateSettings(disableAnimation: true) { s in
@@ -125,7 +209,7 @@ final class FloatingQuotaController {
                 s.anchorX = Double(vf.maxX - 24)
                 s.anchorY = Double(vf.minY + 24)
             }
-            store.visualMode = .compactOrb
+            transitionVisualMode(to: .compactOrb, recordMorph: false)
         }
 
         applyPanelPositionFromAnchor()
@@ -240,6 +324,29 @@ final class FloatingQuotaController {
                 self?.panel?.cancelActiveDragIfNeeded()
             }
             .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.isContextMenuTracking = true
+                self.retractTimer?.invalidate()
+                self.retractTimer = nil
+                self.drawerCloseTimer?.invalidate()
+                self.drawerCloseTimer = nil
+            }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.isContextMenuTracking = false
+                if self.store.visualMode == .compactOrb {
+                    self.evaluateLivePointer(at: NSEvent.mouseLocation)
+                }
+            }
+            .store(in: &cancellables)
     }
 
     private func handleScreenParametersChanged() {
@@ -262,6 +369,7 @@ final class FloatingQuotaController {
         store.isHoveringDrawer = false
         store.orbHoverTarget = .none
         store.activeDrawerTarget = .none
+        drawerAnimatingClosed = false
     }
 
     private func handleHoverTargetChanged(_ target: OrbHoverTarget) {
@@ -271,11 +379,17 @@ final class FloatingQuotaController {
         if target != .none {
             drawerCloseTimer?.invalidate()
             drawerCloseTimer = nil
+            retractTimer?.invalidate()
+            retractTimer = nil
+            drawerAnimatingClosed = false
             store.now = Date()
+            let prev = store.activeDrawerTarget != .none ? store.activeDrawerTarget : store.lastVisibleDrawerTarget
+            store.updateDrawerSwitchDirection(from: prev, to: target)
             store.lastVisibleDrawerTarget = target
             if store.activeDrawerTarget != target {
                 store.activeDrawerTarget = target
             }
+            startPointerMonitorIfNeeded()
             scheduleHoverAlertAcknowledge(for: target)
         } else {
             alertAckTimer?.invalidate()
@@ -293,21 +407,33 @@ final class FloatingQuotaController {
             retractTimer = nil
             drawerCloseTimer?.invalidate()
             drawerCloseTimer = nil
+            pointerIdleTimer?.invalidate()
+            pointerIdleTimer = nil
 
             if store.visualMode == .edgeSliver {
                 peekInTimer?.invalidate()
-                // 85ms anti-misfire hover intent delay
-                peekInTimer = scheduleCommonTimer(interval: 0.085) { [weak self] in
+                // Ultra-crisp 18ms magnetic wake (~2 frames at 120Hz): feels instant while filtering 1px accidental edge flicks!
+                peekInTimer = scheduleCommonTimer(interval: 0.018) { [weak self] in
                     guard let self, self.store.isHoveringOrb, self.store.visualMode == .edgeSliver else { return }
-                    self.store.visualMode = .compactOrb
+                    self.transitionVisualMode(to: .compactOrb)
+                    self.startPointerMonitorIfNeeded()
                     if self.store.visibleRingSnapshots.count == 1 && self.store.hasUnacknowledgedAlert {
                         self.scheduleHoverAlertAcknowledge(for: .centerOverview)
                     }
                 }
-            } else if store.visualMode == .compactOrb && store.visibleRingSnapshots.count == 1 && store.hasUnacknowledgedAlert {
-                scheduleHoverAlertAcknowledge(for: .centerOverview)
+            } else if store.visualMode == .compactOrb {
+                startPointerMonitorIfNeeded()
+                if store.visibleRingSnapshots.count == 1 && store.hasUnacknowledgedAlert {
+                    scheduleHoverAlertAcknowledge(for: .centerOverview)
+                }
             }
         } else {
+            // If orb glided 6pt off the screen edge while cursor stayed pinned flush at screen edge, keep hovered smoothly (zero oscillation!)
+            if store.visualMode == .compactOrb && settingsAllowsEdgeRetract && isPointerInShellHitZone(NSEvent.mouseLocation) {
+                store.isHoveringOrb = true
+                startPointerMonitorIfNeeded()
+                return
+            }
             peekInTimer?.invalidate()
             peekInTimer = nil
             alertAckTimer?.invalidate()
@@ -319,7 +445,7 @@ final class FloatingQuotaController {
     }
 
     private func handleHoverDrawerChanged(_ hovering: Bool) {
-        if hovering && !store.isDrawerOpen {
+        if hovering && !store.isDrawerOpen && !drawerAnimatingClosed {
             if store.isHoveringDrawer { store.isHoveringDrawer = false }
             return
         }
@@ -331,40 +457,327 @@ final class FloatingQuotaController {
             retractTimer = nil
             drawerCloseTimer?.invalidate()
             drawerCloseTimer = nil
+            pointerIdleTimer?.invalidate()
+            pointerIdleTimer = nil
+            if drawerAnimatingClosed && !store.isDrawerOpen && store.visualMode == .compactOrb {
+                drawerAnimatingClosed = false
+                store.activeDrawerTarget = store.lastVisibleDrawerTarget
+            }
+            startPointerMonitorIfNeeded()
         } else {
             scheduleDrawerCloseIfNeeded()
             scheduleEdgeRetractIfNeeded()
         }
     }
 
-    private func scheduleDrawerCloseIfNeeded() {
-        guard !store.isHoveringDrawer && store.orbHoverTarget == .none else { return }
+    private func scheduleDrawerCloseIfNeeded(fast: Bool = false) {
+        guard !isContextMenuTracking, !store.isHoveringDrawer && store.orbHoverTarget == .none else { return }
+        guard store.activeDrawerTarget != .none else { return }
         drawerCloseTimer?.invalidate()
-        drawerCloseTimer = scheduleCommonTimer(interval: 0.16) { [weak self] in
-            guard let self else { return }
-            if !self.store.isHoveringDrawer && self.store.orbHoverTarget == .none {
+        let delay: TimeInterval = fast ? 0.055 : 0.075
+        drawerCloseTimer = scheduleCommonTimer(interval: delay) { [weak self] in
+            guard let self, !self.isContextMenuTracking else { return }
+            if !self.store.isHoveringDrawer && self.store.orbHoverTarget == .none && self.store.activeDrawerTarget != .none {
+                self.drawerCloseStartTime = CACurrentMediaTime()
+                self.drawerAnimatingClosed = true
                 self.store.activeDrawerTarget = .none
+                self.startPointerMonitorIfNeeded()
+                self.schedulePointerIdleStop(after: 0.36)
             }
         }
     }
 
     private func scheduleEdgeRetractIfNeeded() {
-        guard !isHoveringAnySurface,
-              store.settings.edgeAutoHideEnabled,
-              store.settings.dockedEdge != .none,
+        guard !isContextMenuTracking,
+              !isHoveringAnySurface,
+              settingsAllowsEdgeRetract,
               store.visualMode == .compactOrb else { return }
 
+        // If cursor already moved away while orb was still mid-expansion, reverse almost immediately (45ms) instead of stalling!
+        let elapsedSinceExpand = CACurrentMediaTime() - morphStartTime
+        let isMidExpandCancel = (morphFromMode == .edgeSliver && elapsedSinceExpand < 0.22)
+        let delay: TimeInterval = isMidExpandCancel ? 0.045 : 0.175
+
         retractTimer?.invalidate()
-        retractTimer = scheduleCommonTimer(interval: 0.45) { [weak self] in
-            guard let self else { return }
+        retractTimer = scheduleCommonTimer(interval: delay) { [weak self] in
+            guard let self, !self.isContextMenuTracking else { return }
             guard !self.isHoveringAnySurface,
                   !self.store.isDragging,
-                  self.store.settings.edgeAutoHideEnabled,
-                  self.store.settings.dockedEdge != .none,
+                  self.settingsAllowsEdgeRetract,
                   self.store.visualMode == .compactOrb else { return }
-            self.store.activeDrawerTarget = .none
-            self.store.visualMode = .edgeSliver
+            if self.store.activeDrawerTarget != .none {
+                self.drawerCloseStartTime = CACurrentMediaTime()
+                self.drawerAnimatingClosed = true
+                self.store.activeDrawerTarget = .none
+            }
+            self.transitionVisualMode(to: .edgeSliver)
+            // Keep pointer monitor alive through the 360ms retract curve so re-entering catches & reverses mid-flight!
+            self.startPointerMonitorIfNeeded()
+            self.schedulePointerIdleStop(after: 0.40)
         }
+    }
+
+    private var settingsAllowsEdgeRetract: Bool {
+        store.settings.edgeAutoHideEnabled && store.settings.dockedEdge != .none
+    }
+
+    // MARK: - Live Continuous Pointer Tracking (Zero-Lag Exit + 100% Mid-Flight Retract/Drawer Interruption)
+
+    private func startPointerMonitorIfNeeded() {
+        guard localMouseMonitor == nil && globalMouseMonitor == nil else { return }
+        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] event in
+            MainActor.assumeIsolated {
+                self?.evaluateLivePointer(at: NSEvent.mouseLocation)
+            }
+            return event
+        }
+        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.evaluateLivePointer(at: NSEvent.mouseLocation)
+            }
+        }
+    }
+
+    private func stopPointerMonitor() {
+        pointerIdleTimer?.invalidate()
+        pointerIdleTimer = nil
+        if let m = localMouseMonitor {
+            NSEvent.removeMonitor(m)
+            localMouseMonitor = nil
+        }
+        if let m = globalMouseMonitor {
+            NSEvent.removeMonitor(m)
+            globalMouseMonitor = nil
+        }
+        drawerAnimatingClosed = false
+    }
+
+    private func schedulePointerIdleStop(after delay: TimeInterval) {
+        pointerIdleTimer?.invalidate()
+        pointerIdleTimer = scheduleCommonTimer(interval: delay) { [weak self] in
+            guard let self else { return }
+            if self.drawerAnimatingClosed && (CACurrentMediaTime() - self.drawerCloseStartTime) >= 0.30 {
+                self.drawerAnimatingClosed = false
+            }
+            let isRestingSliver = self.store.visualMode == .edgeSliver && (CACurrentMediaTime() - self.morphStartTime) >= 0.35
+            let isRestingFloatingOrb = self.store.visualMode == .compactOrb && !self.settingsAllowsEdgeRetract && !self.store.isDrawerOpen && !self.drawerAnimatingClosed
+            if isRestingSliver || isRestingFloatingOrb || self.store.visualMode == .expandedCard || !self.isVisible {
+                self.stopPointerMonitor()
+            }
+        }
+    }
+
+    private func evaluateLivePointer(at screenPoint: NSPoint) {
+        guard !store.isDragging, !isContextMenuTracking, isVisible, let panel else { return }
+        if store.visualMode == .expandedCard {
+            stopPointerMonitor()
+            return
+        }
+
+        let now = CACurrentMediaTime()
+        if drawerAnimatingClosed && (now - drawerCloseStartTime) > 0.32 {
+            drawerAnimatingClosed = false
+        }
+
+        let dtMorph = now - morphStartTime
+        let isMidMorph = morphStartTime > 0 && dtMorph < 0.36
+        let liveShellRect = liveVisualShellRect(panelOrigin: panel.frame.origin, at: now)
+        let shellHitRect = expandedShellHitRect(from: liveShellRect, panelOrigin: panel.frame.origin)
+        let inShell = shellHitRect.contains(screenPoint)
+
+        let hasDrawer = store.visibleRingSnapshots.count >= 2 && (store.isDrawerOpen || drawerAnimatingClosed)
+        let drawerRect = hasDrawer ? liveVisualDrawerRect(shellRect: liveShellRect) : .null
+        let inDrawer = hasDrawer && drawerRect.insetBy(dx: -3, dy: -3).contains(screenPoint)
+
+        // Seamless bridge corridor between orb and open drawer so sliding orb -> drawer NEVER drops hover!
+        var inBridge = false
+        if store.isDrawerOpen && !drawerRect.isNull {
+            let unionXMin = min(liveShellRect.minX, drawerRect.minX)
+            let unionXMax = max(liveShellRect.maxX, drawerRect.maxX)
+            let bridgeMinY = min(liveShellRect.minY, drawerRect.minY)
+            let bridgeMaxY = max(liveShellRect.maxY, drawerRect.maxY)
+            let bridgeRect = NSRect(x: unionXMin, y: bridgeMinY, width: unionXMax - unionXMin, height: bridgeMaxY - bridgeMinY)
+            inBridge = bridgeRect.contains(screenPoint)
+        }
+
+        // Case 1: Catching a retracting orb mid-flight! (SwiftUI hit-box already shrunk to 14pt on frame 0 — live pointer catches it smoothly!)
+        if store.visualMode == .edgeSliver {
+            if isMidMorph && inShell {
+                retractTimer?.invalidate(); retractTimer = nil
+                peekInTimer?.invalidate(); peekInTimer = nil
+                pointerIdleTimer?.invalidate(); pointerIdleTimer = nil
+                store.isHoveringOrb = true
+                transitionVisualMode(to: .compactOrb)
+            } else if !isMidMorph {
+                stopPointerMonitor()
+            }
+            return
+        }
+
+        // Case 2: Orb is awake (.compactOrb)
+        if inShell {
+            retractTimer?.invalidate(); retractTimer = nil
+            drawerCloseTimer?.invalidate(); drawerCloseTimer = nil
+            pointerIdleTimer?.invalidate(); pointerIdleTimer = nil
+            if !store.isHoveringOrb {
+                store.isHoveringOrb = true
+            }
+            // Instant radial ring resolution as orb blooms open (cursor resting on newly bloomed ring opens drawer without a second wiggle!)
+            if store.visibleRingSnapshots.count >= 2 && (!isMidMorph || dtMorph >= 0.14) {
+                let d = store.orbDiameter
+                let localX = screenPoint.x - liveShellRect.minX
+                let localY = liveShellRect.maxY - screenPoint.y
+                let resolved = ConcentricQuotaRingsView.resolveHoverTarget(
+                    at: CGPoint(x: localX, y: localY),
+                    diameter: d,
+                    scale: store.effectiveUIScale,
+                    snapshots: store.visibleRingSnapshots
+                )
+                if resolved != .none && resolved != store.orbHoverTarget {
+                    handleHoverTargetChanged(resolved)
+                }
+            }
+            return
+        }
+
+        if inDrawer {
+            retractTimer?.invalidate(); retractTimer = nil
+            drawerCloseTimer?.invalidate(); drawerCloseTimer = nil
+            pointerIdleTimer?.invalidate(); pointerIdleTimer = nil
+            if !store.isHoveringDrawer {
+                store.isHoveringDrawer = true
+            }
+            if drawerAnimatingClosed && !store.isDrawerOpen {
+                drawerAnimatingClosed = false
+                store.activeDrawerTarget = store.lastVisibleDrawerTarget
+            }
+            return
+        }
+
+        if inBridge {
+            retractTimer?.invalidate(); retractTimer = nil
+            drawerCloseTimer?.invalidate(); drawerCloseTimer = nil
+            return
+        }
+
+        // Case 3: Cursor is cleanly OUTSIDE shell, drawer & bridge — trigger crisp zero-stall exit!
+        if store.isHoveringOrb { store.isHoveringOrb = false }
+        if store.isHoveringDrawer { store.isHoveringDrawer = false }
+        if store.orbHoverTarget != .none { store.orbHoverTarget = .none }
+        alertAckTimer?.invalidate(); alertAckTimer = nil
+
+        if store.activeDrawerTarget != .none && drawerCloseTimer == nil {
+            scheduleDrawerCloseIfNeeded(fast: true)
+        }
+        if settingsAllowsEdgeRetract && retractTimer == nil {
+            scheduleEdgeRetractIfNeeded()
+        } else if !settingsAllowsEdgeRetract && !store.isDrawerOpen && !drawerAnimatingClosed {
+            stopPointerMonitor()
+        }
+    }
+
+    /// Under-damped physical spring envelope matching SwiftUI's `.spring(duration: 0.28, bounce: 0.14)`.
+    private func springProgress(dt: CFTimeInterval, duration: CFTimeInterval = 0.28) -> CGFloat {
+        guard dt > 0 else { return 0 }
+        if dt >= duration * 1.35 { return 1 }
+        let tau = dt / max(0.08, duration)
+        let val = 1.0 - exp(-6.2 * tau) * cos(4.0 * tau)
+        return CGFloat(max(0.0, min(1.06, val)))
+    }
+
+    private func shellSize(for mode: WidgetVisualMode) -> CGSize {
+        switch mode {
+        case .edgeSliver:
+            return CGSize(width: 14, height: store.edgeSliverHeight)
+        case .compactOrb:
+            let d = store.orbDiameter
+            return CGSize(width: d, height: d)
+        case .expandedCard:
+            return CGSize(width: store.expandedCardWidth, height: max(116, min(store.maxExpandedCardHeight, store.expandedCardSize.height)))
+        }
+    }
+
+    private func edgeOffsetX(for mode: WidgetVisualMode) -> CGFloat {
+        guard store.settings.edgeAutoHideEnabled else { return 0 }
+        switch store.settings.dockedEdge {
+        case .right: return mode == .edgeSliver ? 0 : -6
+        case .left: return mode == .edgeSliver ? 0 : 6
+        case .none: return 0
+        }
+    }
+
+    private func interpolatedVisualShellSize(at now: CFTimeInterval) -> CGSize {
+        let target = shellSize(for: store.visualMode)
+        guard morphStartTime > 0 else { return target }
+        let dt = now - morphStartTime
+        if dt >= 0.36 { return target }
+        let p = springProgress(dt: dt)
+        let w = max(14, morphFromSize.width + (morphToSize.width - morphFromSize.width) * p)
+        let h = max(24, morphFromSize.height + (morphToSize.height - morphFromSize.height) * p)
+        return CGSize(width: w, height: h)
+    }
+
+    private func interpolatedEdgeOffsetX(at now: CFTimeInterval) -> CGFloat {
+        let target = edgeOffsetX(for: store.visualMode)
+        guard morphStartTime > 0 else { return target }
+        let dt = now - morphStartTime
+        if dt >= 0.36 { return target }
+        let p = springProgress(dt: dt)
+        return morphFromOffsetX + (morphToOffsetX - morphFromOffsetX) * p
+    }
+
+    private func liveVisualShellRect(panelOrigin: NSPoint, at now: CFTimeInterval) -> NSRect {
+        let sz = interpolatedVisualShellSize(at: now)
+        let offX = interpolatedEdgeOffsetX(at: now)
+        let innerMinX = panelOrigin.x + shadowMargin
+        let innerMaxX = panelOrigin.x + canvasSize.width - shadowMargin
+        let innerMinY = panelOrigin.y + shadowMargin
+        let innerMaxY = panelOrigin.y + canvasSize.height - shadowMargin
+
+        let minX = (store.settings.anchorRight ? (innerMaxX - sz.width) : innerMinX) + offX
+        let maxY = store.settings.anchorTop ? innerMaxY : (innerMinY + sz.height)
+        return NSRect(x: minX, y: maxY - sz.height, width: sz.width, height: sz.height)
+    }
+
+    private func expandedShellHitRect(from liveShellRect: NSRect, panelOrigin: NSPoint) -> NSRect {
+        var r = liveShellRect.insetBy(dx: -4, dy: -4)
+        if settingsAllowsEdgeRetract {
+            let innerMinX = panelOrigin.x + shadowMargin
+            let innerMaxX = panelOrigin.x + canvasSize.width - shadowMargin
+            if store.settings.dockedEdge == .right {
+                let edgeMaxX = innerMaxX + 4
+                if edgeMaxX > r.maxX {
+                    r.size.width += (edgeMaxX - r.maxX)
+                }
+            } else if store.settings.dockedEdge == .left {
+                let edgeMinX = innerMinX - 4
+                if edgeMinX < r.minX {
+                    let delta = r.minX - edgeMinX
+                    r.origin.x = edgeMinX
+                    r.size.width += delta
+                }
+            }
+        }
+        return r
+    }
+
+    private func isPointerInShellHitZone(_ screenPoint: NSPoint) -> Bool {
+        guard let panel else { return false }
+        let liveShellRect = liveVisualShellRect(panelOrigin: panel.frame.origin, at: CACurrentMediaTime())
+        return expandedShellHitRect(from: liveShellRect, panelOrigin: panel.frame.origin).contains(screenPoint)
+    }
+
+    private func liveVisualDrawerRect(shellRect: NSRect) -> NSRect {
+        let target = store.activeDrawerTarget != .none ? store.activeDrawerTarget : store.lastVisibleDrawerTarget
+        let visibleW = store.drawerVisibleWidth(for: target)
+        let totalW = visibleW + drawerTuckOverlap
+        let h = store.drawerHeight(for: target)
+        let slidesLeft = store.settings.anchorRight
+        let minY = shellRect.midY - h / 2.0
+        let minX: CGFloat = slidesLeft
+            ? (shellRect.minX - visibleW)
+            : (shellRect.maxX - drawerTuckOverlap)
+        return NSRect(x: minX, y: minY, width: totalW, height: h)
     }
 
     private func scheduleHoverAlertAcknowledge(for target: OrbHoverTarget) {
@@ -398,18 +811,21 @@ final class FloatingQuotaController {
         retractTimer?.invalidate(); retractTimer = nil
         drawerCloseTimer?.invalidate(); drawerCloseTimer = nil
         alertAckTimer?.invalidate(); alertAckTimer = nil
+        expandedUnmountTimer?.invalidate(); expandedUnmountTimer = nil
+        pointerIdleTimer?.invalidate(); pointerIdleTimer = nil
     }
 
     // MARK: - Zero-Drift Anchor, Multi-Screen Clamping & Edge Snap Math
 
     private func handleDragBegan() {
         cancelTimers()
+        stopPointerMonitor()
         store.isDragging = true
         store.isHoveringDrawer = false
         store.orbHoverTarget = .none
         store.activeDrawerTarget = .none
         if store.visualMode == .edgeSliver {
-            store.visualMode = .compactOrb
+            transitionVisualMode(to: .compactOrb)
         }
     }
 
@@ -474,6 +890,9 @@ final class FloatingQuotaController {
         if store.visualMode == .expandedCard {
             ensureExpandedCardFitsOnScreen()
         } else {
+            if settingsAllowsEdgeRetract {
+                startPointerMonitorIfNeeded()
+            }
             scheduleEdgeRetractIfNeeded()
         }
     }

@@ -29,9 +29,12 @@ final class QuotaStore: ObservableObject {
 
     // Live UI Presentation State (120Hz Pure-GPU State Machine!)
     @Published var visualMode: WidgetVisualMode = .compactOrb
+    @Published var lastVisualMode: WidgetVisualMode = .compactOrb
+    @Published var isExpandedLayerMounted: Bool = false
     @Published var orbHoverTarget: OrbHoverTarget = .none
     @Published var activeDrawerTarget: OrbHoverTarget = .none
     @Published var lastVisibleDrawerTarget: OrbHoverTarget = .centerOverview
+    @Published var drawerSwitchDirection: Int = 1
     @Published var isHoveringOrb: Bool = false
     @Published var isHoveringDrawer: Bool = false
     @Published var isMenuBarPopoverOpen: Bool = false
@@ -112,9 +115,12 @@ final class QuotaStore: ObservableObject {
 
         if settings.edgeAutoHideEnabled && settings.dockedEdge != .none {
             self.visualMode = .edgeSliver
+            self.lastVisualMode = .edgeSliver
         } else {
             self.visualMode = .compactOrb
+            self.lastVisualMode = .compactOrb
         }
+        self.expandedCardSize = CGSize(width: expandedCardWidth, height: estimatedExpandedCardHeight)
 
         startScheduler()
         Task { await refreshAll(force: true) }
@@ -283,6 +289,61 @@ final class QuotaStore: ObservableObject {
 
     var expandedCardWidth: CGFloat {
         (312.0 * min(1.22, effectiveUIScale)).rounded()
+    }
+
+    /// Pre-estimated Expanded Card height so the very first click expands with zero post-layout jump.
+    var estimatedExpandedCardHeight: CGFloat {
+        let s = effectiveUIScale
+        let cards = activeCardSnapshots
+        let hasSplit = !unpinnedCardSnapshots.isEmpty
+        let raw = (96.0 + (hasSplit ? 44.0 : 0.0) + CGFloat(max(1, cards.count)) * 88.0) * s
+        return max(132.0, min(maxExpandedCardHeight, raw.rounded()))
+    }
+
+    /// Shared Drawer geometry (used identically by SwiftUI view and AppKit live-pointer hit-testing).
+    func drawerVisibleWidth(for target: OrbHoverTarget) -> CGFloat {
+        let s = min(1.22, effectiveUIScale)
+        switch target {
+        case .centerOverview:
+            let rings = visibleRingSnapshots
+            let hasLongCode = rings.contains { compactRingCode(for: $0, in: rings).count > 3 }
+            return ((hasLongCode ? 182 : 172) * s).rounded()
+        case .ring, .none:
+            return (168 * s).rounded()
+        }
+    }
+
+    func drawerHeight(for target: OrbHoverTarget) -> CGFloat {
+        let s = effectiveUIScale
+        let maxAllowed = max(72 * s, orbDiameter - 6)
+        switch target {
+        case .centerOverview:
+            let rows = max(2, visibleRingSnapshots.count)
+            return min(maxAllowed, (36 + CGFloat(rows) * 18.5) * s).rounded()
+        case .ring, .none:
+            return min(maxAllowed, 84 * s).rounded()
+        }
+    }
+
+    /// Computes vertical kinetic slide direction (+1 inward/down, -1 outward/up) when sweeping between rings/overview.
+    func updateDrawerSwitchDirection(from previous: OrbHoverTarget, to next: OrbHoverTarget) {
+        guard previous != next, next != .none else { return }
+        let rings = visibleRingSnapshots
+        func rank(_ t: OrbHoverTarget) -> Int {
+            switch t {
+            case .ring(let id):
+                return rings.firstIndex(where: { $0.id == id }) ?? 0
+            case .centerOverview:
+                return rings.count
+            case .none:
+                return -1
+            }
+        }
+        let rPrev = rank(previous)
+        let rNext = rank(next)
+        if rPrev >= 0 && rPrev != rNext {
+            drawerSwitchDirection = rNext > rPrev ? 1 : -1
+        }
     }
 
     /// Sleek Apple-Watch-proportioned growing diameter: 1 = 88pt, 2 = 94pt, 3 = 104pt, 4 = 114pt (scaled cleanly by resolution).
