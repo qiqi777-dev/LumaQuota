@@ -5,36 +5,47 @@ struct CodexProvider: QuotaProvider {
     private static let maxRecentSessionFiles = 5
     private static let maxLocalSessionAge: TimeInterval = 24 * 3600
 
+    struct CodexAuth: Equatable, Sendable {
+        let accessToken: String
+        let accountID: String?
+        let email: String?
+    }
+
     func fetch(config: ProviderConfig, forceRefresh: Bool = false) async -> ProviderQuotaSnapshot {
-        // 1. Try OAuth token from manual setting or ~/.codex/auth.json
-        if let auth = resolveCodexAuth(manualToken: config.manualToken) {
+        let hasManualToken = !config.manualToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let codexHome = Self.resolvedCodexHome(config: config)
+        // Strict isolation: manual-token-only accounts NEVER fall back to default ~/.codex/sessions (prevents cross-account pollution!)
+        let canFallbackToLocalSessions = !hasManualToken || config.usesIsolatedConfigDir
+
+        // 1. Try OAuth token from manual setting or <CODEX_HOME>/auth.json
+        if let auth = Self.resolveCodexAuth(config: config) {
             let outcome = await fetchFromWhamUsage(auth: auth, config: config)
             switch outcome {
             case .snapshot(let snap):
                 return snap
             case .networkFailed(let errSnap):
-                // Only fall back to fresh local session telemetry on transport error — NEVER mask 401 or 429!
-                if let local = await parseLatestSessionRateLimitsAsync(config: config) {
+                // Only fall back to fresh local session telemetry inside THIS account's CODEX_HOME on transport error — NEVER mask 401/429!
+                if canFallbackToLocalSessions,
+                   let local = await parseLatestSessionRateLimitsAsync(config: config, codexHome: codexHome) {
                     return local
                 }
                 return errSnap
             }
         }
 
-        // 2. No OAuth token found: try fresh local ~/.codex/sessions JSONL rate_limits
-        if let local = await parseLatestSessionRateLimitsAsync(config: config) {
+        // 2. No OAuth token found: try fresh local <CODEX_HOME>/sessions JSONL rate_limits
+        if canFallbackToLocalSessions,
+           let local = await parseLatestSessionRateLimitsAsync(config: config, codexHome: codexHome) {
             return local
         }
 
+        let hint = config.usesIsolatedConfigDir
+            ? "该独立目录尚未登录 Codex（请点击设置中的“终端登录此账号”或填入 Token）"
+            : "未检测到 Codex 登录凭证（~/.codex/auth.json），可点“终端登录 Codex / GPT”或填入 Token"
         return ProviderUtilities.makeSnapshot(
             config: config,
-            status: .notConfigured("未检测到 Codex 登录凭证（~/.codex/auth.json），可点“终端登录 Codex / GPT”或填入 Token")
+            status: .notConfigured(hint)
         )
-    }
-
-    private struct CodexAuth {
-        let accessToken: String
-        let accountID: String?
     }
 
     private enum FetchOutcome {
@@ -42,25 +53,73 @@ struct CodexProvider: QuotaProvider {
         case networkFailed(ProviderQuotaSnapshot)
     }
 
-    private func resolveCodexAuth(manualToken: String) -> CodexAuth? {
-        let manual = ProviderUtilities.cleanManualToken(manualToken)
-        if !manual.isEmpty {
-            return CodexAuth(accessToken: manual, accountID: nil)
+    static func resolvedCodexHome(config: ProviderConfig) -> String {
+        if config.usesIsolatedConfigDir {
+            return config.normalizedConfigDir
+        }
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return "\(home)/.codex"
+    }
+
+    static func resolveCodexAuth(config: ProviderConfig) -> CodexAuth? {
+        let configuredAccountID = config.accountID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let explicitAccountID = configuredAccountID.isEmpty ? nil : configuredAccountID
+
+        let rawManual = config.manualToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !rawManual.isEmpty {
+            // Support pasting full `auth.json` directly into the Token field!
+            if rawManual.hasPrefix("{"),
+               let data = rawManual.data(using: .utf8),
+               let parsed = parseAuthJSON(data, fallbackAccountID: explicitAccountID) {
+                return parsed
+            }
+            let manual = ProviderUtilities.cleanManualToken(rawManual)
+            if !manual.isEmpty {
+                return CodexAuth(accessToken: manual, accountID: explicitAccountID, email: nil)
+            }
         }
 
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let authPath = "\(home)/.codex/auth.json"
+        let codexHome = resolvedCodexHome(config: config)
+        let authPath = "\(codexHome)/auth.json"
         if let data = try? Data(contentsOf: URL(fileURLWithPath: authPath)),
-           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            if let tokens = json["tokens"] as? [String: Any],
-               let tok = tokens["access_token"] as? String, !tok.isEmpty {
-                return CodexAuth(accessToken: tok, accountID: tokens["account_id"] as? String)
-            }
-            if let tok = json["access_token"] as? String, !tok.isEmpty {
-                return CodexAuth(accessToken: tok, accountID: json["account_id"] as? String)
-            }
+           let parsed = parseAuthJSON(data, fallbackAccountID: explicitAccountID) {
+            return parsed
         }
         return nil
+    }
+
+    static func parseAuthJSON(_ data: Data, fallbackAccountID: String? = nil) -> CodexAuth? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let tokens = (json["tokens"] as? [String: Any]) ?? json
+        guard let tok = tokens["access_token"] as? String, !tok.isEmpty else { return nil }
+
+        var accountID = (tokens["account_id"] as? String) ?? (json["account_id"] as? String)
+        if let acc = accountID, acc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            accountID = nil
+        }
+
+        var email: String? = ((tokens["email"] as? String) ?? (json["email"] as? String))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .flatMap { $0.isEmpty ? nil : $0 }
+        if let idToken = (tokens["id_token"] as? String) ?? (json["id_token"] as? String),
+           let payload = ProviderUtilities.decodeJWTPayload(idToken) {
+            if email == nil,
+               let jwtEmail = (payload["email"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !jwtEmail.isEmpty {
+                email = jwtEmail
+            }
+            if accountID == nil,
+               let authClaims = payload["https://api.openai.com/auth"] as? [String: Any],
+               let claimAcc = authClaims["chatgpt_account_id"] as? String, !claimAcc.isEmpty {
+                accountID = claimAcc
+            }
+        }
+
+        return CodexAuth(
+            accessToken: tok,
+            accountID: accountID ?? fallbackAccountID,
+            email: email
+        )
     }
 
     private func fetchFromWhamUsage(auth: CodexAuth, config: ProviderConfig) async -> FetchOutcome {
@@ -84,12 +143,18 @@ struct CodexProvider: QuotaProvider {
                 return .networkFailed(ProviderUtilities.makeSnapshot(config: config, status: .error("网络响应异常")))
             }
             if http.statusCode == 401 || http.statusCode == 403 {
-                return .snapshot(ProviderUtilities.makeSnapshot(config: config, status: .notConfigured("Codex Token 已过期，请重新运行 codex login"), rawDebug: raw))
+                return .snapshot(ProviderUtilities.makeSnapshot(
+                    config: config,
+                    status: .notConfigured("Codex Token 已过期，请重新登录此账号"),
+                    accountLabel: auth.email,
+                    rawDebug: raw
+                ))
             }
             if http.statusCode == 429 {
                 return .snapshot(ProviderUtilities.makeSnapshot(
                     config: config,
                     status: .error("触发 OpenAI 频率限制（429），已自动退避"),
+                    accountLabel: auth.email,
                     rawDebug: raw,
                     isRateLimited: true
                 ))
@@ -99,17 +164,24 @@ struct CodexProvider: QuotaProvider {
                 return .snapshot(ProviderUtilities.makeSnapshot(config: config, status: .error("Codex 接口返回 HTTP \(http.statusCode)"), rawDebug: raw))
             }
 
-            return .snapshot(Self.parseWhamJSON(json, raw: raw, config: config))
+            return .snapshot(Self.parseWhamJSON(json, raw: raw, config: config, accountLabel: auth.email))
         } catch {
             return .networkFailed(ProviderUtilities.makeSnapshot(config: config, status: .error(error.localizedDescription)))
         }
     }
 
-    static func parseWhamJSON(_ json: [String: Any], raw: String = "", config: ProviderConfig, now: Date = Date()) -> ProviderQuotaSnapshot {
+    static func parseWhamJSON(
+        _ json: [String: Any],
+        raw: String = "",
+        config: ProviderConfig,
+        now: Date = Date(),
+        accountLabel: String? = nil
+    ) -> ProviderQuotaSnapshot {
         let rateLimit = (json["rate_limit"] as? [String: Any]) ?? json
         let primary = parseCodexWindow(rateLimit["primary_window"] as? [String: Any], defaultLabel: "5h", anchorDate: now)
         let secondary = parseCodexWindow(rateLimit["secondary_window"] as? [String: Any], defaultLabel: "周", anchorDate: now)
         let plan = (json["plan_type"] as? String)?.capitalized
+        let resolvedEmail = accountLabel ?? (json["email"] as? String)
 
         var extraNote: String? = nil
         if let credits = json["credits"] as? [String: Any],
@@ -128,6 +200,7 @@ struct CodexProvider: QuotaProvider {
             weekly: secondary,
             extraNote: extraNote,
             planName: plan.map { "ChatGPT \($0)" } ?? "Codex",
+            accountLabel: resolvedEmail,
             rawDebug: raw
         )
     }
@@ -146,15 +219,14 @@ struct CodexProvider: QuotaProvider {
         return QuotaWindowData(label: defaultLabel, remainingPercent: remaining, resetDate: resetDate, resetText: nil)
     }
 
-    private func parseLatestSessionRateLimitsAsync(config: ProviderConfig) async -> ProviderQuotaSnapshot? {
+    private func parseLatestSessionRateLimitsAsync(config: ProviderConfig, codexHome: String) async -> ProviderQuotaSnapshot? {
         await Task.detached(priority: .utility) {
-            Self.parseLatestSessionRateLimitsSync(config: config)
+            Self.parseLatestSessionRateLimitsSync(config: config, codexHome: codexHome)
         }.value
     }
 
-    private static func parseLatestSessionRateLimitsSync(config: ProviderConfig, now: Date = Date()) -> ProviderQuotaSnapshot? {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let sessionsDir = URL(fileURLWithPath: "\(home)/.codex/sessions", isDirectory: true)
+    private static func parseLatestSessionRateLimitsSync(config: ProviderConfig, codexHome: String, now: Date = Date()) -> ProviderQuotaSnapshot? {
+        let sessionsDir = URL(fileURLWithPath: "\(codexHome)/sessions", isDirectory: true)
         guard FileManager.default.fileExists(atPath: sessionsDir.path) else { return nil }
 
         guard let enumerator = FileManager.default.enumerator(

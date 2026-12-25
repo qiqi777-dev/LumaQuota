@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="LumaQuota"
 BUNDLE_ID="dev.lumaquota.app"
-VERSION="1.0.0"
+VERSION="1.1.0"
 
 DIST_DIR="$ROOT_DIR/dist"
 RELEASE_DIR="$ROOT_DIR/release"
@@ -84,7 +84,7 @@ cat > "$STAGE_APP/Contents/Info.plist" <<EOF
   <key>CFBundleShortVersionString</key>
   <string>${VERSION}</string>
   <key>CFBundleVersion</key>
-  <string>1</string>
+  <string>2</string>
   <key>LSApplicationCategoryType</key>
   <string>public.app-category.developer-tools</string>
   <key>LSMinimumSystemVersion</key>
@@ -116,7 +116,7 @@ cp -R "$APP_BUNDLE" "$DMG_STAGE/$APP_NAME.app"
 ln -s /Applications "$DMG_STAGE/Applications"
 
 cat > "$DMG_STAGE/使用说明.txt" <<'EOF'
-LumaQuota v1.0.0 — 多平台 AI 订阅额度悬浮监控工具 (macOS 14+ Universal)
+LumaQuota v1.1.0 — 多平台多账号 AI 订阅额度悬浮监控工具 (macOS 14+ Universal)
 
 【安装方式】
 1. 将 LumaQuota.app 拖入右侧 Applications 文件夹。

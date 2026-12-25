@@ -35,7 +35,7 @@ struct LumaQuotaWidgetView: View {
         switch store.visualMode {
         case .edgeSliver: return 14
         case .compactOrb: return store.orbDiameter
-        case .expandedCard: return 312
+        case .expandedCard: return store.expandedCardWidth
         }
     }
 
@@ -59,22 +59,28 @@ struct LumaQuotaWidgetView: View {
         store.activeDrawerTarget != .none ? store.activeDrawerTarget : store.lastVisibleDrawerTarget
     }
 
-    /// Drawer height stays slimmer than orbDiameter with crisp vertical comfort for Chinese 3-line text.
+    /// Drawer height stays slimmer than orbDiameter with crisp vertical comfort for Chinese 3-line text across resolutions.
     private var drawerHeight: CGFloat {
-        let maxAllowed = max(72, store.orbDiameter - 6)
+        let s = store.effectiveUIScale
+        let maxAllowed = max(72 * s, store.orbDiameter - 6)
         switch renderedDrawerTarget {
         case .centerOverview:
             let rows = max(2, store.visibleRingSnapshots.count)
-            return min(maxAllowed, 34 + CGFloat(rows) * 17.5)
+            return min(maxAllowed, (36 + CGFloat(rows) * 18.5) * s).rounded()
         case .ring, .none:
-            return min(maxAllowed, 82)
+            return min(maxAllowed, 84 * s).rounded()
         }
     }
 
     private var drawerVisibleWidth: CGFloat {
+        let s = min(1.22, store.effectiveUIScale)
         switch renderedDrawerTarget {
-        case .centerOverview: return 168
-        case .ring, .none: return 160
+        case .centerOverview:
+            let rings = store.visibleRingSnapshots
+            let hasLongCode = rings.contains { store.compactRingCode(for: $0, in: rings).count > 3 }
+            return ((hasLongCode ? 182 : 172) * s).rounded()
+        case .ring, .none:
+            return (168 * s).rounded()
         }
     }
 
@@ -126,7 +132,7 @@ struct LumaQuotaWidgetView: View {
         let accentColor: Color = {
             if case .ring(let id) = renderedDrawerTarget,
                let snap = store.visibleRingSnapshots.first(where: { $0.id == id }) {
-                return snap.themeColor.primaryColor
+                return store.resolvedPalette(for: snap).primaryColor
             }
             return BrandThemeColor.auroraCyan.primaryColor
         }()
@@ -208,15 +214,17 @@ struct LumaQuotaWidgetView: View {
     }
 
     private func singleRingDrawerBody(_ snap: ProviderQuotaSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 3.5) {
+        let palette = store.resolvedPalette(for: snap)
+
+        return VStack(alignment: .leading, spacing: 3.5) {
             HStack(spacing: 5) {
                 Circle()
-                    .fill(snap.themeColor.primaryColor)
+                    .fill(palette.primaryColor)
                     .frame(width: 6, height: 6)
-                    .shadow(color: snap.themeColor.primaryColor.opacity(0.75), radius: 2.5)
+                    .shadow(color: palette.primaryColor.opacity(0.75), radius: 2.5)
 
-                Text(snap.name)
-                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                Text(snap.displayName)
+                    .font(.system(size: store.scaledFontSize(11.5, minLowDPI: 12.0), weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
                     .lineLimit(1)
 
@@ -226,10 +234,10 @@ struct LumaQuotaWidgetView: View {
                     onToggleExpanded()
                 } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.72))
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.78))
                         .frame(width: 17, height: 17)
-                        .background(Circle().fill(Color.white.opacity(0.10)))
+                        .background(Circle().fill(Color.white.opacity(0.11)))
                 }
                 .buttonStyle(TactileSpringButtonStyle())
                 .help("展开全部详情")
@@ -239,35 +247,35 @@ struct LumaQuotaWidgetView: View {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     if let fh = snap.fiveHour {
                         Text(fh.percentText)
-                            .font(.system(size: 17, weight: .bold, design: .rounded))
+                            .font(.system(size: store.scaledFontSize(17.0, minLowDPI: 17.5), weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .foregroundStyle(.white)
                             .contentTransition(.numericText())
                         Text(fh.label)
-                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                            .foregroundStyle(snap.themeColor.primaryColor)
+                            .font(.system(size: store.scaledFontSize(10.0, minLowDPI: 10.5), weight: .semibold, design: .rounded))
+                            .foregroundStyle(palette.primaryColor)
                         Spacer(minLength: 2)
                         if let r = ResetTimeFormatter.format(date: fh.resetDate, rawText: fh.resetText, compact: true, now: store.now) {
                             Text(r)
-                                .font(.system(size: 9, weight: .medium, design: .rounded))
+                                .font(.system(size: store.scaledFontSize(9.5, minLowDPI: 10.5), weight: .medium, design: .rounded))
                                 .monospacedDigit()
-                                .foregroundStyle(.white.opacity(0.52))
+                                .foregroundStyle(.white.opacity(0.68))
                         }
                     } else if let wk = snap.weekly {
                         Text(wk.percentText)
-                            .font(.system(size: 17, weight: .bold, design: .rounded))
+                            .font(.system(size: store.scaledFontSize(17.0, minLowDPI: 17.5), weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .foregroundStyle(.white)
                             .contentTransition(.numericText())
                         Text(wk.label)
-                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                            .foregroundStyle(snap.themeColor.primaryColor)
+                            .font(.system(size: store.scaledFontSize(10.0, minLowDPI: 10.5), weight: .semibold, design: .rounded))
+                            .foregroundStyle(palette.primaryColor)
                         Spacer(minLength: 2)
                         if let r = ResetTimeFormatter.format(date: wk.resetDate, rawText: wk.resetText, compact: true, now: store.now) {
                             Text(r)
-                                .font(.system(size: 9, weight: .medium, design: .rounded))
+                                .font(.system(size: store.scaledFontSize(9.5, minLowDPI: 10.5), weight: .medium, design: .rounded))
                                 .monospacedDigit()
-                                .foregroundStyle(.white.opacity(0.52))
+                                .foregroundStyle(.white.opacity(0.68))
                         }
                     }
                 }
@@ -275,26 +283,26 @@ struct LumaQuotaWidgetView: View {
                 if let wk = snap.weekly, snap.fiveHour != nil {
                     HStack(spacing: 4) {
                         Text("周额度")
-                            .font(.system(size: 9.5, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.54))
+                            .font(.system(size: store.scaledFontSize(10.0, minLowDPI: 10.5), weight: .medium))
+                            .foregroundStyle(.white.opacity(0.68))
                         Text(wk.percentText)
-                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                            .font(.system(size: store.scaledFontSize(10.8, minLowDPI: 11.5), weight: .bold, design: .rounded))
                             .monospacedDigit()
-                            .foregroundStyle(snap.themeColor.weeklyTintColor.opacity(0.95))
+                            .foregroundStyle(palette.weeklyTintColor.opacity(0.98))
                             .contentTransition(.numericText())
                         Spacer(minLength: 2)
                         if let r = ResetTimeFormatter.format(date: wk.resetDate, rawText: wk.resetText, compact: true, now: store.now) {
                             Text(r)
-                                .font(.system(size: 8.5, weight: .medium, design: .rounded))
+                                .font(.system(size: store.scaledFontSize(9.2, minLowDPI: 10.0), weight: .medium, design: .rounded))
                                 .monospacedDigit()
-                                .foregroundStyle(.white.opacity(0.45))
+                                .foregroundStyle(.white.opacity(0.62))
                         }
                     }
                 }
             } else {
                 Text(drawerStatusMessage(snap.status))
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.65))
+                    .font(.system(size: store.scaledFontSize(10.5, minLowDPI: 11.0), weight: .medium))
+                    .foregroundStyle(.white.opacity(0.75))
                     .lineLimit(2)
             }
         }
@@ -302,59 +310,67 @@ struct LumaQuotaWidgetView: View {
 
     private var overviewDrawerBody: some View {
         let rings = store.visibleRingSnapshots
+        let hasLongCode = rings.contains { store.compactRingCode(for: $0, in: rings).count > 3 }
+        let codeColWidth: CGFloat = ((hasLongCode ? 42 : 30) * min(1.22, store.effectiveUIScale)).rounded()
+
         return VStack(alignment: .leading, spacing: 3.5) {
             HStack(spacing: 4) {
                 Text("全部概览")
-                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.62))
+                    .font(.system(size: store.scaledFontSize(10.0, minLowDPI: 10.5), weight: .bold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.72))
                 Spacer()
                 Button { onRefresh() } label: {
                     Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.75))
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.80))
                         .frame(width: 16, height: 16)
-                        .background(Circle().fill(Color.white.opacity(0.10)))
+                        .background(Circle().fill(Color.white.opacity(0.11)))
                 }
                 .buttonStyle(TactileSpringButtonStyle())
                 .help("刷新全部")
 
                 Button { onToggleExpanded() } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.75))
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.80))
                         .frame(width: 16, height: 16)
-                        .background(Circle().fill(Color.white.opacity(0.10)))
+                        .background(Circle().fill(Color.white.opacity(0.11)))
                 }
                 .buttonStyle(TactileSpringButtonStyle())
                 .help("展开详情卡片")
             }
 
             ForEach(rings) { snap in
+                let palette = store.resolvedPalette(for: snap)
+                let code = store.compactRingCode(for: snap, in: rings)
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(snap.themeColor.primaryColor)
+                        .fill(palette.primaryColor)
                         .frame(width: 5, height: 5)
-                    Text(snap.shortCode)
-                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.84))
-                        .frame(width: 28, alignment: .leading)
+                    Text(code)
+                        .font(.system(size: store.scaledFontSize(9.8, minLowDPI: 10.5), weight: .bold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.90))
+                        .frame(width: codeColWidth, alignment: .leading)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
                     Spacer(minLength: 2)
                     if snap.status.isReady {
                         Text(snap.fiveHour?.percentText ?? "\(Int(min(100, max(0, snap.headlinePercent)).rounded()))%")
-                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                            .font(.system(size: store.scaledFontSize(10.8, minLowDPI: 11.5), weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .foregroundStyle(.white)
                         if let wk = snap.weekly {
                             Text("周\(wk.percentText)")
-                                .font(.system(size: 8.5, weight: .medium, design: .rounded))
+                                .font(.system(size: store.scaledFontSize(9.2, minLowDPI: 10.0), weight: .medium, design: .rounded))
                                 .monospacedDigit()
-                                .foregroundStyle(.white.opacity(0.52))
-                                .frame(width: 34, alignment: .trailing)
+                                .foregroundStyle(.white.opacity(0.68))
+                                .frame(width: (36 * min(1.22, store.effectiveUIScale)).rounded(), alignment: .trailing)
+                                .lineLimit(1)
                         }
                     } else {
                         Text("--")
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(.white.opacity(0.45))
+                            .font(.system(size: store.scaledFontSize(10.0, minLowDPI: 10.5)))
+                            .foregroundStyle(.white.opacity(0.58))
                     }
                 }
             }
@@ -375,9 +391,13 @@ struct LumaQuotaWidgetView: View {
 
     private var morphingShell: some View {
         let shape = RoundedRectangle(cornerRadius: targetCornerRadius, style: .continuous)
-        let accentTint = store.visibleRingSnapshots.first?.themeColor.primaryColor ?? Color.cyan
+        let accentTint: Color = {
+            if let first = store.visibleRingSnapshots.first {
+                return store.resolvedPalette(for: first).primaryColor
+            }
+            return Color.cyan
+        }()
         let isAlertFlashing = store.hasUnacknowledgedAlert && !isExpanded
-        let pulseOn = isAlertFlashing && store.alertPulsePhase
         let alertCrimson = Color(red: 1.0, green: 0.26, blue: 0.34)
 
         return ZStack(alignment: store.anchorAlignment) {
@@ -423,7 +443,7 @@ struct LumaQuotaWidgetView: View {
 
             // Layer C: Expanded Multi-Platform Card (silky liquid glass bloom in exact lockstep with morphSpring!)
             expandedCardContent
-                .frame(width: 312)
+                .frame(width: store.expandedCardWidth)
                 .fixedSize(horizontal: false, vertical: true)
                 .opacity(isExpanded ? 1 : 0)
                 .scaleEffect(isExpanded ? 1.0 : 0.88, anchor: store.anchorUnitPoint)
@@ -435,38 +455,51 @@ struct LumaQuotaWidgetView: View {
         .overlay(
             shape.strokeBorder(
                 LinearGradient(
-                    colors: isAlertFlashing
-                        ? [
-                            alertCrimson.opacity(pulseOn ? 0.96 : 0.38),
-                            Color(red: 1.0, green: 0.46, blue: 0.28).opacity(pulseOn ? 0.85 : 0.25),
-                            alertCrimson.opacity(pulseOn ? 0.82 : 0.28)
-                        ]
-                        : [
-                            Color.white.opacity(store.isHoveringOrb ? 0.42 : 0.34),
-                            accentTint.opacity(isOrb ? 0.18 : 0.12),
-                            Color.white.opacity(0.08)
-                        ],
+                    colors: [
+                        Color.white.opacity(store.isHoveringOrb ? 0.42 : 0.34),
+                        accentTint.opacity(isOrb ? 0.18 : 0.12),
+                        Color.white.opacity(0.08)
+                    ],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 ),
-                lineWidth: isAlertFlashing ? (pulseOn ? 1.85 : 1.1) : (isSliver ? 0.85 : 1.0)
+                lineWidth: isSliver ? 0.85 : 1.0
             )
         )
         .shadow(
-            color: isAlertFlashing
-                ? alertCrimson.opacity(pulseOn ? 0.62 : 0.16)
-                : Color.black.opacity(isSliver ? 0.26 : (isExpanded ? 0.40 : 0.32)),
-            radius: isAlertFlashing ? (pulseOn ? 18 : 10) : (isSliver ? 8 : (isExpanded ? 20 : 14)),
+            color: Color.black.opacity(isSliver ? 0.26 : (isExpanded ? 0.40 : 0.32)),
+            radius: isSliver ? 8 : (isExpanded ? 20 : 14),
             x: 0,
-            y: isAlertFlashing ? 2 : (isSliver ? 2 : (isExpanded ? 10 : 6))
+            y: isSliver ? 2 : (isExpanded ? 10 : 6)
         )
+        .overlay {
+            // Isolated pure-GPU 120Hz crimson breathing overlay (animates CALayer opacity, never non-animatable gradient stops, never cancelled by hover/morph!)
+            if isAlertFlashing {
+                PureGPUBreathingView(isActive: true, minOpacity: 0.24, maxOpacity: 1.0) {
+                    shape
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    alertCrimson.opacity(0.96),
+                                    Color(red: 1.0, green: 0.46, blue: 0.28).opacity(0.86),
+                                    alertCrimson.opacity(0.84)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1.75
+                        )
+                        .shadow(color: alertCrimson.opacity(0.66), radius: 14, x: 0, y: 2)
+                }
+                .allowsHitTesting(false)
+            }
+        }
         .scaleEffect(isOrb && store.isHoveringOrb && !store.isDragging && store.visibleRingSnapshots.count == 1 ? 1.032 : 1.0, anchor: store.anchorUnitPoint)
         .contentShape(shape)
         .animation(morphSpring, value: store.visualMode)
         .animation(.spring(response: 0.34, dampingFraction: 0.84), value: targetWidth)
         .animation(.spring(response: 0.34, dampingFraction: 0.84), value: targetHeight)
         .animation(.spring(response: 0.26, dampingFraction: 0.74), value: store.isHoveringOrb)
-        .animation(.easeInOut(duration: 0.68), value: pulseOn)
         .contextMenu {
             Button(isExpanded ? "收起为同心圆" : "展开额度详情") {
                 onToggleExpanded()
@@ -506,27 +539,30 @@ struct LumaQuotaWidgetView: View {
                     let weeklyFrac = (snap.status.isReady && snap.fiveHour != nil && snap.weekly != nil)
                         ? max(0.08, snap.weekly?.clampedFraction ?? 0)
                         : 0.0
+                    let palette = store.resolvedPalette(for: snap)
                     let isFlashing = store.isActivelyFlashing(providerID: snap.id)
-                    let barColor = (isFlashing && store.alertPulsePhase) ? alertCrimson : snap.themeColor.primaryColor
+                    let barColor = isFlashing ? alertCrimson : palette.primaryColor
 
-                    ZStack(alignment: .bottom) {
-                        Capsule()
-                            .fill(Color.white.opacity(0.14))
-                            .frame(width: 4.5, height: segmentHeight)
-
-                        if weeklyFrac > 0.01 {
+                    PureGPUBreathingView(isActive: isFlashing, minOpacity: 0.38, maxOpacity: 1.0) {
+                        ZStack(alignment: .bottom) {
                             Capsule()
-                                .fill(barColor.opacity(0.36))
-                                .frame(width: 4.5, height: max(3.5, segmentHeight * weeklyFrac))
-                        }
+                                .fill(Color.white.opacity(0.14))
+                                .frame(width: 4.5, height: segmentHeight)
 
-                        Capsule()
-                            .fill(barColor)
-                            .frame(width: 4.5, height: max(3.5, segmentHeight * fiveHourFrac))
-                            .shadow(color: barColor.opacity(isFlashing ? 0.95 : 0.72), radius: isFlashing ? 4.0 : 2.5)
+                            if weeklyFrac > 0.01 {
+                                Capsule()
+                                    .fill(barColor.opacity(0.36))
+                                    .frame(width: 4.5, height: max(3.5, segmentHeight * weeklyFrac))
+                                    .animation(.spring(response: 0.46, dampingFraction: 0.86), value: weeklyFrac)
+                            }
+
+                            Capsule()
+                                .fill(barColor)
+                                .frame(width: 4.5, height: max(3.5, segmentHeight * fiveHourFrac))
+                                .shadow(color: barColor.opacity(isFlashing ? 0.95 : 0.72), radius: isFlashing ? 4.0 : 2.5)
+                                .animation(.spring(response: 0.46, dampingFraction: 0.86), value: fiveHourFrac)
+                        }
                     }
-                    .opacity(isFlashing ? (store.alertPulsePhase ? 1.0 : 0.40) : 1.0)
-                    .animation(.easeInOut(duration: 0.68), value: store.alertPulsePhase)
                 }
             }
         }
@@ -556,9 +592,11 @@ struct LumaQuotaWidgetView: View {
 
     private var expandedCardContent: some View {
         let cards = store.activeCardSnapshots
-        let ringIDs = Set(store.visibleRingSnapshots.map(\.id))
-        let maxListHeight = max(120, store.maxExpandedCardHeight - 102)
-        let estimatedRowsHeight = CGFloat(cards.count) * 78.0 + 24.0
+        let pinned = store.pinnedCardSnapshots
+        let unpinned = store.unpinnedCardSnapshots
+        let maxListHeight = max(120, store.maxExpandedCardHeight - (104 * store.effectiveUIScale).rounded())
+        let extraHeadersHeight: CGFloat = unpinned.isEmpty ? 0 : (46.0 * store.effectiveUIScale)
+        let estimatedRowsHeight = CGFloat(cards.count) * (96.0 * store.effectiveUIScale) + 24.0 + extraHeadersHeight
         let needsScroll = cards.count > 4 || estimatedRowsHeight > maxListHeight
 
         return VStack(spacing: 0) {
@@ -582,12 +620,12 @@ struct LumaQuotaWidgetView: View {
 
                     VStack(alignment: .leading, spacing: 0.5) {
                         Text("LumaQuota")
-                            .font(.system(size: 13, weight: .bold, design: .rounded))
+                            .font(.system(size: store.scaledFontSize(13.0, minLowDPI: 13.5), weight: .bold, design: .rounded))
                             .foregroundStyle(.white)
 
                         Text("实色 = 5h · 半透明 = 周额度")
-                            .font(.system(size: 9.5, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.56))
+                            .font(.system(size: store.scaledFontSize(9.8, minLowDPI: 10.5), weight: .medium))
+                            .foregroundStyle(.white.opacity(0.68))
                             .lineLimit(1)
                     }
 
@@ -599,6 +637,19 @@ struct LumaQuotaWidgetView: View {
                 }
 
                 HStack(spacing: 5) {
+                    if cards.count >= 2 {
+                        headerIconButton(
+                            systemName: "arrow.up.arrow.down",
+                            tint: store.isSortingExpanded ? BrandThemeColor.auroraCyan.primaryColor : .white.opacity(0.82),
+                            isHighlighted: store.isSortingExpanded,
+                            help: store.isSortingExpanded ? "完成排序" : "调整圆环与账号顺序"
+                        ) {
+                            withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                                store.isSortingExpanded.toggle()
+                            }
+                        }
+                    }
+
                     headerIconButton(
                         systemName: "arrow.clockwise",
                         tint: .white.opacity(store.isRefreshingAny ? 0.45 : 0.84),
@@ -646,62 +697,50 @@ struct LumaQuotaWidgetView: View {
                 .padding(.vertical, 20)
             } else if needsScroll {
                 ScrollView(.vertical, showsIndicators: false) {
-                    VStack(spacing: 8) {
-                        ForEach(cards) { snap in
-                            ProviderDetailCardRow(
-                                snapshot: snap,
-                                now: store.now,
-                                isPinnedToRing: ringIDs.contains(snap.id),
-                                isLowAlert: store.isBelowUserThreshold(snap),
-                                onConfigure: onOpenSettings
-                            )
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
+                    expandedCardRowsList(allCards: cards, pinned: pinned, unpinned: unpinned)
                 }
                 .frame(height: maxListHeight)
             } else {
-                VStack(spacing: 8) {
-                    ForEach(cards) { snap in
-                        ProviderDetailCardRow(
-                            snapshot: snap,
-                            now: store.now,
-                            isPinnedToRing: ringIDs.contains(snap.id),
-                            isLowAlert: store.isBelowUserThreshold(snap),
-                            onConfigure: onOpenSettings
-                        )
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
+                expandedCardRowsList(allCards: cards, pinned: pinned, unpinned: unpinned)
             }
 
             Divider().overlay(Color.white.opacity(0.11))
 
             HStack(spacing: 6) {
-                if store.settings.edgeAutoHideEnabled && store.settings.dockedEdge != .none {
-                    Image(systemName: store.settings.dockedEdge == .right ? "sidebar.right" : "sidebar.left")
+                if let hint = store.expandedSlotHint {
+                    Image(systemName: "exclamationmark.circle.fill")
                         .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(BrandThemeColor.auroraCyan.primaryColor.opacity(0.9))
-                    Text("已贴边 · 收起自动隐身")
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.62))
+                        .foregroundStyle(BrandThemeColor.amberGold.primaryColor)
+                    Text(hint)
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(BrandThemeColor.amberGold.primaryColor)
+                        .lineLimit(1)
+                    Spacer()
                 } else {
-                    Text("拖到屏幕左/右边缘可自动隐身")
-                        .font(.system(size: 9.5, weight: .medium))
+                    if store.settings.edgeAutoHideEnabled && store.settings.dockedEdge != .none {
+                        Image(systemName: store.settings.dockedEdge == .right ? "sidebar.right" : "sidebar.left")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(BrandThemeColor.auroraCyan.primaryColor.opacity(0.9))
+                        Text("已贴边 · 收起自动隐身")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.62))
+                    } else {
+                        Text("拖到屏幕左/右边缘可自动隐身")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.52))
+                    }
+
+                    Spacer()
+
+                    Text(updatedAgoLabel)
+                        .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                        .monospacedDigit()
                         .foregroundStyle(.white.opacity(0.52))
                 }
-
-                Spacer()
-
-                Text(updatedAgoLabel)
-                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(.white.opacity(0.52))
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
+            .animation(.easeInOut(duration: 0.18), value: store.expandedSlotHint)
         }
         .background(
             GeometryReader { geo in
@@ -712,9 +751,98 @@ struct LumaQuotaWidgetView: View {
         )
     }
 
+    @ViewBuilder
+    private func expandedCardRowsList(
+        allCards: [ProviderQuotaSnapshot],
+        pinned: [ProviderQuotaSnapshot],
+        unpinned: [ProviderQuotaSnapshot]
+    ) -> some View {
+        let slotsFull = pinned.count >= store.ringCap
+        let hasSplitSections = !unpinned.isEmpty
+
+        VStack(spacing: 8) {
+            if hasSplitSections && !pinned.isEmpty {
+                HStack(spacing: 5) {
+                    Text("圆环展示中 \(pinned.count)/\(store.ringCap)")
+                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.58))
+                    Text("· 预警监控")
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.38))
+                    Spacer()
+                }
+                .padding(.horizontal, 2)
+                .padding(.bottom, -2)
+            }
+
+            ForEach(Array(pinned.enumerated()), id: \.element.id) { idx, snap in
+                ProviderDetailCardRow(
+                    snapshot: snap,
+                    palette: store.resolvedPalette(for: snap),
+                    sameKindBadge: store.sameKindOrdinal(for: snap, in: allCards),
+                    now: store.now,
+                    fontScale: store.effectiveUIScale,
+                    isLowDPI: store.isLowDPIDisplay,
+                    ringIndex: idx,
+                    isRingSlotFull: slotsFull,
+                    isLowMonitoredAlert: store.isBelowUserThreshold(snap),
+                    isLowUnmonitored: false,
+                    isSorting: store.isSortingExpanded,
+                    canMoveUp: idx > 0,
+                    canMoveDown: idx < pinned.count - 1,
+                    onTogglePin: { _ = store.toggleRingPin(id: snap.id) },
+                    onMove: { dir in store.moveProviderInDisplayGroup(id: snap.id, direction: dir, pinnedGroup: true) },
+                    onConfigure: onOpenSettings
+                )
+            }
+
+            if hasSplitSections {
+                HStack(spacing: 6) {
+                    Text("更多账号 · 不触发预警")
+                        .font(.system(size: store.scaledFontSize(9.8, minLowDPI: 10.5), weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.60))
+                    Rectangle()
+                        .fill(Color.white.opacity(0.10))
+                        .frame(height: 0.7)
+                }
+                .padding(.horizontal, 2)
+                .padding(.top, pinned.isEmpty ? 0 : 2)
+                .padding(.bottom, -2)
+
+                ForEach(Array(unpinned.enumerated()), id: \.element.id) { idx, snap in
+                    ProviderDetailCardRow(
+                        snapshot: snap,
+                        palette: store.resolvedPalette(for: snap),
+                        sameKindBadge: store.sameKindOrdinal(for: snap, in: allCards),
+                        now: store.now,
+                        fontScale: store.effectiveUIScale,
+                        isLowDPI: store.isLowDPIDisplay,
+                        ringIndex: nil,
+                        isRingSlotFull: slotsFull,
+                        isLowMonitoredAlert: false,
+                        isLowUnmonitored: store.isBelowUserThreshold(snap),
+                        isSorting: store.isSortingExpanded,
+                        canMoveUp: idx > 0,
+                        canMoveDown: idx < unpinned.count - 1,
+                        onTogglePin: { _ = store.toggleRingPin(id: snap.id) },
+                        onMove: { dir in store.moveProviderInDisplayGroup(id: snap.id, direction: dir, pinnedGroup: false) },
+                        onConfigure: onOpenSettings
+                    )
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .animation(
+            .spring(response: 0.30, dampingFraction: 0.84),
+            value: store.settings.providers.map { "\($0.id):\($0.showInRings):\($0.isEnabled)" }
+        )
+    }
+
     private func reportExpandedHeight(_ size: CGSize) {
-        let clamped = CGSize(width: 312, height: max(116, min(store.maxExpandedCardHeight, ceil(size.height))))
-        if abs(store.expandedCardSize.height - clamped.height) > 0.5 {
+        let cardW = store.expandedCardWidth
+        let clamped = CGSize(width: cardW, height: max(116, min(store.maxExpandedCardHeight, ceil(size.height))))
+        if abs(store.expandedCardSize.height - clamped.height) > 0.5 || abs(store.expandedCardSize.width - clamped.width) > 0.5 {
             DispatchQueue.main.async {
                 store.expandedCardSize = clamped
             }
@@ -732,6 +860,7 @@ struct LumaQuotaWidgetView: View {
     private func headerIconButton(
         systemName: String,
         tint: Color,
+        isHighlighted: Bool = false,
         help: String,
         action: @escaping () -> Void
     ) -> some View {
@@ -742,8 +871,13 @@ struct LumaQuotaWidgetView: View {
                 .frame(width: 24, height: 24)
                 .background(
                     Circle()
-                        .fill(Color.white.opacity(0.10))
-                        .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 0.6))
+                        .fill(isHighlighted ? BrandThemeColor.auroraCyan.primaryColor.opacity(0.20) : Color.white.opacity(0.10))
+                        .overlay(
+                            Circle().stroke(
+                                isHighlighted ? BrandThemeColor.auroraCyan.primaryColor.opacity(0.55) : Color.white.opacity(0.14),
+                                lineWidth: 0.7
+                            )
+                        )
                 )
         }
         .buttonStyle(TactileSpringButtonStyle())
@@ -753,50 +887,144 @@ struct LumaQuotaWidgetView: View {
 
 private struct ProviderDetailCardRow: View {
     let snapshot: ProviderQuotaSnapshot
+    let palette: RingColorPalette
+    let sameKindBadge: Int?
     let now: Date
-    let isPinnedToRing: Bool
-    let isLowAlert: Bool
+    let fontScale: CGFloat
+    let isLowDPI: Bool
+    let ringIndex: Int?
+    let isRingSlotFull: Bool
+    let isLowMonitoredAlert: Bool
+    let isLowUnmonitored: Bool
+    let isSorting: Bool
+    let canMoveUp: Bool
+    let canMoveDown: Bool
+    let onTogglePin: () -> Void
+    let onMove: (Int) -> Void
     let onConfigure: () -> Void
+
+    private var isPinnedToRing: Bool { ringIndex != nil }
+
+    private func fs(_ base: CGFloat, minLowDPI: CGFloat) -> CGFloat {
+        let scaled = base * fontScale
+        let floorVal = isLowDPI ? max(minLowDPI, base + 0.6) : base
+        return (max(scaled, floorVal) * 2.0).rounded() / 2.0
+    }
 
     var body: some View {
         HStack(spacing: 10) {
-            MiniDualQuotaRingView(snapshot: snapshot, size: 36, lineWidth: 4.0)
+            MiniDualQuotaRingView(
+                snapshot: snapshot,
+                palette: palette,
+                badgeNumber: sameKindBadge,
+                size: (36 * min(1.16, fontScale)).rounded(),
+                lineWidth: 4.0
+            )
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 5) {
-                    Text(snapshot.name)
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    Text(snapshot.displayName)
+                        .font(.system(size: fs(12.0, minLowDPI: 12.5), weight: .semibold, design: .rounded))
                         .foregroundStyle(.white)
                         .lineLimit(1)
 
                     if let plan = snapshot.planName, !plan.isEmpty {
                         Text(plan)
-                            .font(.system(size: 8.5, weight: .semibold, design: .rounded))
-                            .foregroundStyle(snapshot.themeColor.primaryColor)
+                            .font(.system(size: fs(8.8, minLowDPI: 9.5), weight: .semibold, design: .rounded))
+                            .foregroundStyle(palette.primaryColor)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(
-                                Capsule().fill(snapshot.themeColor.primaryColor.opacity(0.16))
+                                Capsule().fill(palette.primaryColor.opacity(0.18))
                             )
                             .lineLimit(1)
                     }
 
                     Spacer(minLength: 2)
 
-                    if isLowAlert {
+                    if isLowMonitoredAlert {
                         Text("低额度")
-                            .font(.system(size: 8.5, weight: .bold, design: .rounded))
-                            .foregroundStyle(Color(red: 1.0, green: 0.36, blue: 0.42))
+                            .font(.system(size: fs(8.8, minLowDPI: 9.5), weight: .bold, design: .rounded))
+                            .foregroundStyle(Color(red: 1.0, green: 0.40, blue: 0.46))
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(
-                                Capsule().fill(Color(red: 1.0, green: 0.28, blue: 0.36).opacity(0.18))
+                                Capsule().fill(Color(red: 1.0, green: 0.28, blue: 0.36).opacity(0.20))
                             )
-                    } else if isPinnedToRing {
-                        Text(snapshot.shortCode)
-                            .font(.system(size: 8.5, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white.opacity(0.50))
+                    } else if isLowUnmonitored {
+                        Text("低余量")
+                            .font(.system(size: fs(8.5, minLowDPI: 9.5), weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.68))
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 1)
+                            .background(
+                                Capsule().fill(Color.white.opacity(0.10))
+                            )
                     }
+
+                    if isSorting {
+                        HStack(spacing: 2) {
+                            Button { onMove(-1) } label: {
+                                Image(systemName: "chevron.up")
+                                    .font(.system(size: 8, weight: .bold))
+                                    .foregroundStyle(canMoveUp ? .white.opacity(0.88) : .white.opacity(0.24))
+                                    .frame(width: 17, height: 17)
+                                    .background(Circle().fill(Color.white.opacity(0.10)))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!canMoveUp)
+
+                            Button { onMove(1) } label: {
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 8, weight: .bold))
+                                    .foregroundStyle(canMoveDown ? .white.opacity(0.88) : .white.opacity(0.24))
+                                    .frame(width: 17, height: 17)
+                                    .background(Circle().fill(Color.white.opacity(0.10)))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!canMoveDown)
+                        }
+                    }
+
+                    Button {
+                        onTogglePin()
+                    } label: {
+                        HStack(spacing: 2.5) {
+                            Image(systemName: isPinnedToRing ? "circle.inset.filled" : "circle.dashed")
+                                .font(.system(size: 8.5, weight: .semibold))
+                            if let ringIndex {
+                                Text("\(ringIndex + 1)")
+                                    .font(.system(size: fs(8.8, minLowDPI: 9.5), weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                            } else {
+                                Text("上环")
+                                    .font(.system(size: fs(8.5, minLowDPI: 9.5), weight: .semibold, design: .rounded))
+                            }
+                        }
+                        .foregroundStyle(
+                            isPinnedToRing
+                                ? palette.primaryColor
+                                : (isRingSlotFull ? .white.opacity(0.38) : .white.opacity(0.80))
+                        )
+                        .padding(.horizontal, 5.5)
+                        .padding(.vertical, 2)
+                        .background(
+                            Capsule()
+                                .fill(isPinnedToRing ? palette.primaryColor.opacity(0.16) : Color.white.opacity(0.09))
+                                .overlay(
+                                    Capsule().stroke(
+                                        isPinnedToRing ? palette.primaryColor.opacity(0.42) : Color.white.opacity(0.14),
+                                        lineWidth: 0.6
+                                    )
+                                )
+                        )
+                    }
+                    .buttonStyle(TactileSpringButtonStyle())
+                    .help(
+                        isPinnedToRing
+                            ? "点击取消此环展示（其余圆环自动收缩）"
+                            : (isRingSlotFull ? "圆环已满，请先取消上方一个环再补充" : "点击添加到同心圆展示并开启预警")
+                    )
                 }
 
                 switch snapshot.status {
@@ -807,8 +1035,10 @@ private struct ProviderDetailCardRow: View {
                                 label: fh.label,
                                 percent: fh.remainingPercent,
                                 resetText: ResetTimeFormatter.format(date: fh.resetDate, rawText: fh.resetText, compact: true, now: now),
-                                color: snapshot.themeColor.primaryColor,
-                                opacity: 1.0
+                                color: palette.primaryColor,
+                                opacity: 1.0,
+                                fontScale: fontScale,
+                                isLowDPI: isLowDPI
                             )
                         }
                         if let wk = snapshot.weekly {
@@ -816,15 +1046,23 @@ private struct ProviderDetailCardRow: View {
                                 label: wk.label,
                                 percent: wk.remainingPercent,
                                 resetText: ResetTimeFormatter.format(date: wk.resetDate, rawText: wk.resetText, compact: true, now: now),
-                                color: snapshot.themeColor.weeklyTintColor,
-                                opacity: 0.48
+                                color: palette.weeklyTintColor,
+                                opacity: 0.48,
+                                fontScale: fontScale,
+                                isLowDPI: isLowDPI
                             )
                         }
-                        if let note = snapshot.extraNote, !note.isEmpty {
+                        let subLine: String? = {
+                            var parts: [String] = []
+                            if let email = snapshot.displayAccountHint { parts.append(email) }
+                            if let note = snapshot.extraNote, !note.isEmpty { parts.append(note) }
+                            return parts.isEmpty ? nil : parts.joined(separator: " · ")
+                        }()
+                        if let subLine {
                             HStack {
-                                Text(note)
-                                    .font(.system(size: 9, weight: .medium))
-                                    .foregroundStyle(snapshot.isStale ? Color(red: 1.0, green: 0.78, blue: 0.36) : .white.opacity(0.56))
+                                Text(subLine)
+                                    .font(.system(size: fs(9.5, minLowDPI: 10.0), weight: .medium))
+                                    .foregroundStyle(snapshot.isStale ? Color(red: 1.0, green: 0.80, blue: 0.40) : .white.opacity(0.68))
                                     .lineLimit(1)
                                 Spacer()
                             }
@@ -833,26 +1071,26 @@ private struct ProviderDetailCardRow: View {
 
                 case .loading, .idle:
                     Text("正在读取本地额度…")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.white.opacity(0.58))
+                        .font(.system(size: fs(10.5, minLowDPI: 11.0)))
+                        .foregroundStyle(.white.opacity(0.68))
 
                 case .notConfigured(let hint):
                     HStack(spacing: 6) {
                         Text(hint)
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(.white.opacity(0.58))
+                            .font(.system(size: fs(9.8, minLowDPI: 10.5)))
+                            .foregroundStyle(.white.opacity(0.68))
                             .lineLimit(1)
                         Spacer()
                         Button("配置") { onConfigure() }
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(snapshot.themeColor.primaryColor)
+                            .font(.system(size: fs(9.8, minLowDPI: 10.5), weight: .semibold))
+                            .foregroundStyle(palette.primaryColor)
                             .buttonStyle(.plain)
                     }
 
                 case .error(let msg):
                     Text(msg)
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(Color(red: 1.0, green: 0.48, blue: 0.52))
+                        .font(.system(size: fs(9.8, minLowDPI: 10.5)))
+                        .foregroundStyle(Color(red: 1.0, green: 0.54, blue: 0.58))
                         .lineLimit(1)
                 }
             }
@@ -861,14 +1099,14 @@ private struct ProviderDetailCardRow: View {
         .padding(.vertical, 8.5)
         .background(
             RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(Color.white.opacity(0.065))
+                .fill(Color.white.opacity(isPinnedToRing ? 0.065 : 0.045))
                 .overlay(
                     RoundedRectangle(cornerRadius: 13, style: .continuous)
                         .stroke(
-                            isLowAlert
+                            isLowMonitoredAlert
                                 ? Color(red: 0.98, green: 0.25, blue: 0.36).opacity(0.55)
-                                : Color.white.opacity(0.11),
-                            lineWidth: isLowAlert ? 1.0 : 0.75
+                                : Color.white.opacity(isPinnedToRing ? 0.11 : 0.075),
+                            lineWidth: isLowMonitoredAlert ? 1.0 : 0.75
                         )
                 )
         )
@@ -881,38 +1119,48 @@ private struct QuotaLinearBarRow: View {
     let resetText: String?
     let color: Color
     let opacity: Double
+    var fontScale: CGFloat = 1.0
+    var isLowDPI: Bool = false
+
+    private func fs(_ base: CGFloat, minLowDPI: CGFloat) -> CGFloat {
+        let scaled = base * fontScale
+        let floorVal = isLowDPI ? max(minLowDPI, base + 0.6) : base
+        return (max(scaled, floorVal) * 2.0).rounded() / 2.0
+    }
 
     var body: some View {
         let clamped = min(100, max(0, percent))
+        let wScale = min(1.22, fontScale)
         HStack(spacing: 6) {
             Text(label)
-                .font(.system(size: 9, weight: .bold, design: .rounded))
-                .foregroundStyle(.white.opacity(0.64))
-                .frame(width: 18, alignment: .leading)
+                .font(.system(size: fs(9.5, minLowDPI: 10.5), weight: .bold, design: .rounded))
+                .foregroundStyle(.white.opacity(0.76))
+                .frame(width: (20 * wScale).rounded(), alignment: .leading)
 
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule()
-                        .fill(Color.white.opacity(0.11))
+                        .fill(Color.white.opacity(0.12))
                     Capsule()
                         .fill(color.opacity(opacity))
                         .frame(width: max(3, geo.size.width * CGFloat(clamped / 100.0)))
+                        .animation(.spring(response: 0.44, dampingFraction: 0.86), value: clamped)
                 }
             }
-            .frame(height: 5)
+            .frame(height: 5.2)
 
             Text("\(Int(clamped.rounded()))%")
-                .font(.system(size: 10, weight: .bold, design: .rounded))
+                .font(.system(size: fs(10.5, minLowDPI: 11.0), weight: .bold, design: .rounded))
                 .monospacedDigit()
-                .foregroundStyle(.white.opacity(opacity > 0.7 ? 0.96 : 0.80))
-                .frame(width: 30, alignment: .trailing)
+                .foregroundStyle(.white.opacity(opacity > 0.7 ? 0.98 : 0.86))
+                .frame(width: (32 * wScale).rounded(), alignment: .trailing)
 
             if let resetText {
                 Text(resetText)
-                    .font(.system(size: 8.5, weight: .medium, design: .rounded))
+                    .font(.system(size: fs(9.2, minLowDPI: 10.0), weight: .medium, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(.white.opacity(0.48))
-                    .frame(width: 34, alignment: .trailing)
+                    .foregroundStyle(.white.opacity(0.66))
+                    .frame(width: (36 * wScale).rounded(), alignment: .trailing)
                     .lineLimit(1)
             }
         }

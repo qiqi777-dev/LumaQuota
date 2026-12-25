@@ -46,6 +46,45 @@ fn json_number(val: Option<&Value>) -> Option<f64> {
     None
 }
 
+fn decode_base64url(input: &str) -> Option<Vec<u8>> {
+    let mut vals = Vec::with_capacity(input.len());
+    for b in input.bytes() {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'-' | b'+' => 62,
+            b'_' | b'/' => 63,
+            b'=' => continue,
+            _ => return None,
+        };
+        vals.push(v);
+    }
+    let mut out = Vec::with_capacity((vals.len() * 3) / 4);
+    let mut i = 0;
+    while i + 1 < vals.len() {
+        let b0 = vals[i];
+        let b1 = vals[i + 1];
+        out.push((b0 << 2) | (b1 >> 4));
+        if i + 2 < vals.len() {
+            let b2 = vals[i + 2];
+            out.push((b1 << 4) | (b2 >> 2));
+            if i + 3 < vals.len() {
+                let b3 = vals[i + 3];
+                out.push((b2 << 6) | b3);
+            }
+        }
+        i += 4;
+    }
+    Some(out)
+}
+
+fn decode_jwt_payload(jwt: &str) -> Option<Value> {
+    let part = jwt.split('.').nth(1)?;
+    let bytes = decode_base64url(part)?;
+    serde_json::from_slice(&bytes).ok()
+}
+
 fn make_snapshot(
     cfg: &ProviderConfig,
     status: &str,
@@ -54,8 +93,18 @@ fn make_snapshot(
     weekly: Option<QuotaWindowData>,
     extra_note: Option<String>,
     plan_name: Option<String>,
+    account_label: Option<String>,
     is_rate_limited: bool,
 ) -> ProviderQuotaSnapshot {
+    let alias = cfg.account_alias.trim();
+    let fallback_email = {
+        let acc = cfg.account_id.trim();
+        if acc.contains('@') {
+            Some(acc.to_string())
+        } else {
+            None
+        }
+    };
     ProviderQuotaSnapshot {
         id: cfg.id.clone(),
         kind: cfg.kind.clone(),
@@ -69,6 +118,12 @@ fn make_snapshot(
         weekly,
         extra_note,
         plan_name,
+        account_label: account_label.or(fallback_email),
+        account_alias: if alias.is_empty() {
+            None
+        } else {
+            Some(alias.to_string())
+        },
         fetched_at_ms: now_ms(),
         is_rate_limited,
         is_stale: false,
@@ -149,6 +204,7 @@ async fn fetch_antigravity(cfg: &ProviderConfig) -> ProviderQuotaSnapshot {
                 None,
                 None,
                 None,
+                None,
                 false,
             )
         }
@@ -166,7 +222,7 @@ async fn fetch_antigravity(cfg: &ProviderConfig) -> ProviderQuotaSnapshot {
             } else {
                 "error"
             };
-            return make_snapshot(cfg, status, Some(err), None, None, None, None, false);
+            return make_snapshot(cfg, status, Some(err), None, None, None, None, None, false);
         }
     };
 
@@ -191,6 +247,7 @@ async fn fetch_antigravity(cfg: &ProviderConfig) -> ProviderQuotaSnapshot {
             None,
             None,
             None,
+            None,
             false,
         );
     }
@@ -200,7 +257,33 @@ async fn fetch_antigravity(cfg: &ProviderConfig) -> ProviderQuotaSnapshot {
     } else {
         combined.trim().chars().take(120).collect()
     };
-    make_snapshot(cfg, "error", Some(msg), None, None, None, None, false)
+    make_snapshot(cfg, "error", Some(msg), None, None, None, None, None, false)
+}
+
+fn extract_nested_str(objs: &[Option<&Value>], keys: &[&str]) -> Option<String> {
+    for opt in objs {
+        let Some(obj) = opt else { continue };
+        for k in keys {
+            if let Some(v) = obj.get(*k) {
+                if let Some(s) = v.as_str() {
+                    let t = s.trim();
+                    if !t.is_empty() {
+                        return Some(t.to_string());
+                    }
+                } else if let Some(sub) = v.as_object() {
+                    for sub_k in ["email", "name", "display_name"] {
+                        if let Some(s) = sub.get(sub_k).and_then(|x| x.as_str()) {
+                            let t = s.trim();
+                            if !t.is_empty() {
+                                return Some(t.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 fn parse_agy_json(raw: &str, cfg: &ProviderConfig) -> Option<ProviderQuotaSnapshot> {
@@ -210,10 +293,8 @@ fn parse_agy_json(raw: &str, cfg: &ProviderConfig) -> Option<ProviderQuotaSnapsh
             return None;
         }
     }
-    let data = root
-        .get("command")
-        .and_then(|c| c.get("data"))
-        .unwrap_or(&root);
+    let command = root.get("command");
+    let data = command.and_then(|c| c.get("data")).unwrap_or(&root);
 
     let groups = data.get("groups")?.as_array()?;
     if groups.is_empty() {
@@ -298,12 +379,14 @@ fn parse_agy_json(raw: &str, cfg: &ProviderConfig) -> Option<ProviderQuotaSnapsh
         return None;
     }
 
-    let plan_name = data
-        .get("plan")
-        .or_else(|| data.get("plan_name"))
-        .or_else(|| root.get("plan"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
+    let plan_name = extract_nested_str(
+        &[Some(data), command, Some(&root)],
+        &["plan", "plan_name", "planName", "tier", "tier_name"],
+    );
+    let account_email = extract_nested_str(
+        &[Some(data), command, Some(&root)],
+        &["email", "user_email", "account_email", "account", "user"],
+    );
 
     Some(make_snapshot(
         cfg,
@@ -313,6 +396,7 @@ fn parse_agy_json(raw: &str, cfg: &ProviderConfig) -> Option<ProviderQuotaSnapsh
         weekly,
         None,
         plan_name,
+        account_email,
         false,
     ))
 }
@@ -350,26 +434,38 @@ fn extract_agy_pct(b: &Value) -> Option<f64> {
 
 // MARK: - 2. Claude (api.anthropic.com/api/oauth/usage)
 
+struct ClaudeCreds {
+    token: String,
+    email: Option<String>,
+    plan: Option<String>,
+}
+
 async fn fetch_claude(client: &Client, cfg: &ProviderConfig) -> ProviderQuotaSnapshot {
-    let token = match resolve_claude_token(&cfg.manual_token) {
-        Some(t) => t,
+    let creds = match resolve_claude_creds(cfg) {
+        Some(c) => c,
         None => {
+            let msg = if cfg.uses_isolated_config_dir() {
+                "该独立目录尚未登录 Claude，请点击“终端登录此账号”或填入 Token"
+            } else {
+                "未检测到 Claude Code 登录凭证，请登录 claude 或填入 Token"
+            };
             return make_snapshot(
                 cfg,
                 "notConfigured",
-                Some("未检测到 Claude Code 登录凭证，请登录 claude 或填入 Token".into()),
+                Some(msg.into()),
+                None,
                 None,
                 None,
                 None,
                 None,
                 false,
-            )
+            );
         }
     };
 
     let resp = match client
         .get("https://api.anthropic.com/api/oauth/usage")
-        .header("Authorization", format!("Bearer {}", token))
+        .header("Authorization", format!("Bearer {}", creds.token))
         .header("anthropic-beta", "oauth-2025-04-20")
         .header("User-Agent", "claude-code/2.1.0")
         .header("Accept", "application/json")
@@ -378,7 +474,7 @@ async fn fetch_claude(client: &Client, cfg: &ProviderConfig) -> ProviderQuotaSna
     {
         Ok(r) => r,
         Err(e) => {
-            return make_snapshot(cfg, "error", Some(e.to_string()), None, None, None, None, false)
+            return make_snapshot(cfg, "error", Some(e.to_string()), None, None, None, None, creds.email, false)
         }
     };
 
@@ -387,11 +483,12 @@ async fn fetch_claude(client: &Client, cfg: &ProviderConfig) -> ProviderQuotaSna
         return make_snapshot(
             cfg,
             "notConfigured",
-            Some("Claude Token 已过期，请重新登录 Claude Code".into()),
+            Some("Claude Token 已过期，请重新登录此账号".into()),
             None,
             None,
             None,
             None,
+            creds.email,
             false,
         );
     }
@@ -404,6 +501,7 @@ async fn fetch_claude(client: &Client, cfg: &ProviderConfig) -> ProviderQuotaSna
             None,
             None,
             None,
+            creds.email,
             true,
         );
     }
@@ -416,6 +514,7 @@ async fn fetch_claude(client: &Client, cfg: &ProviderConfig) -> ProviderQuotaSna
             None,
             None,
             None,
+            creds.email,
             false,
         );
     }
@@ -423,7 +522,7 @@ async fn fetch_claude(client: &Client, cfg: &ProviderConfig) -> ProviderQuotaSna
     let json: Value = match resp.json().await {
         Ok(v) => v,
         Err(e) => {
-            return make_snapshot(cfg, "error", Some(e.to_string()), None, None, None, None, false)
+            return make_snapshot(cfg, "error", Some(e.to_string()), None, None, None, None, creds.email, false)
         }
     };
 
@@ -446,6 +545,7 @@ async fn fetch_claude(client: &Client, cfg: &ProviderConfig) -> ProviderQuotaSna
             None,
             None,
             None,
+            creds.email,
             false,
         );
     }
@@ -461,7 +561,8 @@ async fn fetch_claude(client: &Client, cfg: &ProviderConfig) -> ProviderQuotaSna
         } else {
             Some(extras.join(" · "))
         },
-        Some("Claude".into()),
+        creds.plan.or_else(|| Some("Claude".into())),
+        creds.email,
         false,
     )
 }
@@ -479,35 +580,96 @@ fn parse_claude_window(obj: Option<&Value>, label: &str) -> Option<QuotaWindowDa
     })
 }
 
-fn resolve_claude_token(manual: &str) -> Option<String> {
-    let cleaned = clean_token(manual);
-    if !cleaned.is_empty() {
-        return Some(cleaned);
-    }
-    let home = dirs::home_dir()?;
-    let path = home.join(".claude").join(".credentials.json");
-    let raw = fs::read_to_string(path).ok()?;
-    let v: Value = serde_json::from_str(&raw).ok()?;
-    v.get("claudeAiOauth")
+fn parse_claude_creds_json(raw: &str) -> Option<ClaudeCreds> {
+    let v: Value = serde_json::from_str(raw).ok()?;
+    let oauth = v.get("claudeAiOauth");
+    let token = oauth
         .and_then(|o| o.get("accessToken"))
         .or_else(|| v.get("accessToken"))
         .or_else(|| v.get("access_token"))
         .and_then(|t| t.as_str())
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let email = oauth
+        .and_then(|o| o.get("email"))
+        .or_else(|| v.get("email"))
+        .and_then(|s| s.as_str())
         .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
+        .map(|s| s.to_string());
+    let plan = oauth
+        .and_then(|o| o.get("subscriptionType"))
+        .or_else(|| v.get("subscriptionType"))
+        .and_then(|s| s.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let clean = s.replace('_', " ");
+            if clean.to_lowercase().starts_with("claude") {
+                clean
+            } else {
+                format!("Claude {}", clean)
+            }
+        });
+    Some(ClaudeCreds { token, email, plan })
 }
 
-// MARK: - 3. GPT / Codex (chatgpt.com/backend-api/wham/usage + fresh local JSONL fallback)
+fn resolve_claude_creds(cfg: &ProviderConfig) -> Option<ClaudeCreds> {
+    let raw_manual = cfg.manual_token.trim();
+    if !raw_manual.is_empty() {
+        if raw_manual.starts_with('{') {
+            if let Some(parsed) = parse_claude_creds_json(raw_manual) {
+                return Some(parsed);
+            }
+        }
+        let cleaned = clean_token(raw_manual);
+        if !cleaned.is_empty() {
+            return Some(ClaudeCreds {
+                token: cleaned,
+                email: None,
+                plan: None,
+            });
+        }
+    }
+
+    let config_dir = if cfg.uses_isolated_config_dir() {
+        PathBuf::from(cfg.normalized_config_dir())
+    } else {
+        dirs::home_dir()?.join(".claude")
+    };
+    let path = config_dir.join(".credentials.json");
+    let raw = fs::read_to_string(path).ok()?;
+    parse_claude_creds_json(&raw)
+}
+
+// MARK: - 3. GPT / Codex (chatgpt.com/backend-api/wham/usage + isolated local JSONL fallback)
+
+struct CodexAuth {
+    token: String,
+    account_id: Option<String>,
+    email: Option<String>,
+}
+
+fn resolved_codex_home(cfg: &ProviderConfig) -> Option<PathBuf> {
+    if cfg.uses_isolated_config_dir() {
+        Some(PathBuf::from(cfg.normalized_config_dir()))
+    } else {
+        dirs::home_dir().map(|h| h.join(".codex"))
+    }
+}
 
 async fn fetch_codex(client: &Client, cfg: &ProviderConfig) -> ProviderQuotaSnapshot {
-    if let Some((token, account_id)) = resolve_codex_auth(&cfg.manual_token) {
+    let has_manual = !cfg.manual_token.trim().is_empty();
+    let can_fallback_local = !has_manual || cfg.uses_isolated_config_dir();
+
+    if let Some(auth) = resolve_codex_auth(cfg) {
         let mut req = client
             .get("https://chatgpt.com/backend-api/wham/usage")
-            .header("Authorization", format!("Bearer {}", token))
+            .header("Authorization", format!("Bearer {}", auth.token))
             .header("Accept", "application/json")
             .header("User-Agent", "codex-cli");
-        if let Some(acc) = account_id {
-            req = req.header("ChatGPT-Account-Id", acc);
+        if let Some(ref acc) = auth.account_id {
+            if !acc.is_empty() {
+                req = req.header("ChatGPT-Account-Id", acc);
+            }
         }
 
         match req.send().await {
@@ -517,11 +679,12 @@ async fn fetch_codex(client: &Client, cfg: &ProviderConfig) -> ProviderQuotaSnap
                     return make_snapshot(
                         cfg,
                         "notConfigured",
-                        Some("Codex Token 已过期，请重新运行 codex login".into()),
+                        Some("Codex Token 已过期，请重新登录此账号".into()),
                         None,
                         None,
                         None,
                         None,
+                        auth.email,
                         false,
                     );
                 }
@@ -534,6 +697,7 @@ async fn fetch_codex(client: &Client, cfg: &ProviderConfig) -> ProviderQuotaSnap
                         None,
                         None,
                         None,
+                        auth.email,
                         true,
                     );
                 }
@@ -548,6 +712,11 @@ async fn fetch_codex(client: &Client, cfg: &ProviderConfig) -> ProviderQuotaSnap
                                 .get("plan_type")
                                 .and_then(|v| v.as_str())
                                 .map(|s| format!("ChatGPT {}", s));
+                            let email = auth.email.or_else(|| {
+                                json.get("email")
+                                    .and_then(|v| v.as_str())
+                                    .map(|s| s.to_string())
+                            });
                             return make_snapshot(
                                 cfg,
                                 "ready",
@@ -556,6 +725,7 @@ async fn fetch_codex(client: &Client, cfg: &ProviderConfig) -> ProviderQuotaSnap
                                 secondary,
                                 None,
                                 plan.or_else(|| Some("Codex".into())),
+                                email,
                                 false,
                             );
                         }
@@ -569,26 +739,37 @@ async fn fetch_codex(client: &Client, cfg: &ProviderConfig) -> ProviderQuotaSnap
                     None,
                     None,
                     None,
+                    auth.email,
                     false,
                 );
             }
             Err(e) => {
-                if let Some(local) = parse_codex_local_sessions(cfg) {
-                    return local;
+                if can_fallback_local {
+                    if let Some(local) = parse_codex_local_sessions(cfg) {
+                        return local;
+                    }
                 }
-                return make_snapshot(cfg, "error", Some(e.to_string()), None, None, None, None, false);
+                return make_snapshot(cfg, "error", Some(e.to_string()), None, None, None, None, auth.email, false);
             }
         }
     }
 
-    if let Some(local) = parse_codex_local_sessions(cfg) {
-        return local;
+    if can_fallback_local {
+        if let Some(local) = parse_codex_local_sessions(cfg) {
+            return local;
+        }
     }
 
+    let hint = if cfg.uses_isolated_config_dir() {
+        "该独立目录尚未登录 Codex，请点击“终端登录此账号”或填入 Token"
+    } else {
+        "未检测到 Codex 登录凭证（~/.codex/auth.json），可运行 codex login 或填入 Token"
+    };
     make_snapshot(
         cfg,
         "notConfigured",
-        Some("未检测到 Codex 登录凭证（~/.codex/auth.json），可运行 codex login 或填入 Token".into()),
+        Some(hint.into()),
+        None,
         None,
         None,
         None,
@@ -597,37 +778,90 @@ async fn fetch_codex(client: &Client, cfg: &ProviderConfig) -> ProviderQuotaSnap
     )
 }
 
-fn resolve_codex_auth(manual: &str) -> Option<(String, Option<String>)> {
-    let cleaned = clean_token(manual);
-    if !cleaned.is_empty() {
-        return Some((cleaned, None));
-    }
-    let home = dirs::home_dir()?;
-    let raw = fs::read_to_string(home.join(".codex").join("auth.json")).ok()?;
-    let v: Value = serde_json::from_str(&raw).ok()?;
-    if let Some(tokens) = v.get("tokens") {
-        if let Some(tok) = tokens
-            .get("access_token")
-            .and_then(|s| s.as_str())
-            .filter(|s| !s.is_empty())
-        {
-            let acc = tokens
-                .get("account_id")
-                .and_then(|s| s.as_str())
-                .map(|s| s.to_string());
-            return Some((tok.to_string(), acc));
+fn parse_codex_auth_json(raw: &str, fallback_account_id: Option<String>) -> Option<CodexAuth> {
+    let v: Value = serde_json::from_str(raw).ok()?;
+    let tokens = v.get("tokens").unwrap_or(&v);
+    let token = tokens
+        .get("access_token")
+        .and_then(|s| s.as_str())
+        .filter(|s| !s.is_empty())?
+        .to_string();
+
+    let mut account_id = tokens
+        .get("account_id")
+        .or_else(|| v.get("account_id"))
+        .and_then(|s| s.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let mut email = tokens
+        .get("email")
+        .or_else(|| v.get("email"))
+        .and_then(|s| s.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    if let Some(id_tok) = tokens
+        .get("id_token")
+        .or_else(|| v.get("id_token"))
+        .and_then(|s| s.as_str())
+    {
+        if let Some(payload) = decode_jwt_payload(id_tok) {
+            if email.is_none() {
+                email = payload
+                    .get("email")
+                    .and_then(|s| s.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string());
+            }
+            if account_id.is_none() {
+                account_id = payload
+                    .get("https://api.openai.com/auth")
+                    .and_then(|a| a.get("chatgpt_account_id"))
+                    .and_then(|s| s.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string());
+            }
         }
     }
-    v.get("access_token")
-        .and_then(|s| s.as_str())
-        .filter(|s| !s.is_empty())
-        .map(|tok| {
-            let acc = v
-                .get("account_id")
-                .and_then(|s| s.as_str())
-                .map(|s| s.to_string());
-            (tok.to_string(), acc)
-        })
+
+    Some(CodexAuth {
+        token,
+        account_id: account_id.or(fallback_account_id),
+        email,
+    })
+}
+
+fn resolve_codex_auth(cfg: &ProviderConfig) -> Option<CodexAuth> {
+    let explicit_acc = {
+        let a = cfg.account_id.trim();
+        if a.is_empty() {
+            None
+        } else {
+            Some(a.to_string())
+        }
+    };
+
+    let raw_manual = cfg.manual_token.trim();
+    if !raw_manual.is_empty() {
+        if raw_manual.starts_with('{') {
+            if let Some(parsed) = parse_codex_auth_json(raw_manual, explicit_acc.clone()) {
+                return Some(parsed);
+            }
+        }
+        let cleaned = clean_token(raw_manual);
+        if !cleaned.is_empty() {
+            return Some(CodexAuth {
+                token: cleaned,
+                account_id: explicit_acc,
+                email: None,
+            });
+        }
+    }
+
+    let codex_home = resolved_codex_home(cfg)?;
+    let raw = fs::read_to_string(codex_home.join("auth.json")).ok()?;
+    parse_codex_auth_json(&raw, explicit_acc)
 }
 
 fn parse_codex_window(
@@ -701,8 +935,8 @@ fn read_tail_utf8_safe(path: &Path, max_bytes: u64) -> Option<String> {
 }
 
 fn parse_codex_local_sessions(cfg: &ProviderConfig) -> Option<ProviderQuotaSnapshot> {
-    let home = dirs::home_dir()?;
-    let sessions_dir = home.join(".codex").join("sessions");
+    let codex_home = resolved_codex_home(cfg)?;
+    let sessions_dir = codex_home.join("sessions");
     if !sessions_dir.is_dir() {
         return None;
     }
@@ -767,6 +1001,7 @@ fn parse_codex_local_sessions(cfg: &ProviderConfig) -> Option<ProviderQuotaSnaps
                     secondary,
                     Some("来自本地 Codex 会话遥测".into()),
                     Some("Codex Local".into()),
+                    None,
                     false,
                 ));
             }
@@ -778,19 +1013,25 @@ fn parse_codex_local_sessions(cfg: &ProviderConfig) -> Option<ProviderQuotaSnaps
 // MARK: - 4. OpenCode Go (opencode.ai/zen/go/v1/usage)
 
 async fn fetch_opencode_go(client: &Client, cfg: &ProviderConfig) -> ProviderQuotaSnapshot {
-    let api_key = match resolve_opencode_key(&cfg.manual_token) {
+    let api_key = match resolve_opencode_key(cfg) {
         Some(k) => k,
         None => {
+            let msg = if cfg.uses_isolated_config_dir() {
+                "该独立目录未检测到 OpenCode Go 凭证，可填入 API Key 或执行登录"
+            } else {
+                "未配置 OpenCode Go API Key（oc_sk_...）"
+            };
             return make_snapshot(
                 cfg,
                 "notConfigured",
-                Some("未配置 OpenCode Go API Key（oc_sk_...）".into()),
+                Some(msg.into()),
+                None,
                 None,
                 None,
                 None,
                 None,
                 false,
-            )
+            );
         }
     };
 
@@ -803,7 +1044,7 @@ async fn fetch_opencode_go(client: &Client, cfg: &ProviderConfig) -> ProviderQuo
     {
         Ok(r) => r,
         Err(e) => {
-            return make_snapshot(cfg, "error", Some(e.to_string()), None, None, None, None, false)
+            return make_snapshot(cfg, "error", Some(e.to_string()), None, None, None, None, None, false)
         }
     };
 
@@ -813,6 +1054,7 @@ async fn fetch_opencode_go(client: &Client, cfg: &ProviderConfig) -> ProviderQuo
             cfg,
             "notConfigured",
             Some("OpenCode Go API Key 无效或已失效".into()),
+            None,
             None,
             None,
             None,
@@ -829,6 +1071,7 @@ async fn fetch_opencode_go(client: &Client, cfg: &ProviderConfig) -> ProviderQuo
             None,
             None,
             None,
+            None,
             true,
         );
     }
@@ -841,6 +1084,7 @@ async fn fetch_opencode_go(client: &Client, cfg: &ProviderConfig) -> ProviderQuo
             None,
             None,
             None,
+            None,
             false,
         );
     }
@@ -848,7 +1092,7 @@ async fn fetch_opencode_go(client: &Client, cfg: &ProviderConfig) -> ProviderQuo
     let json: Value = match resp.json().await {
         Ok(v) => v,
         Err(e) => {
-            return make_snapshot(cfg, "error", Some(e.to_string()), None, None, None, None, false)
+            return make_snapshot(cfg, "error", Some(e.to_string()), None, None, None, None, None, false)
         }
     };
 
@@ -862,6 +1106,7 @@ async fn fetch_opencode_go(client: &Client, cfg: &ProviderConfig) -> ProviderQuo
             cfg,
             "error",
             Some("未解析到 OpenCode Go 额度字段".into()),
+            None,
             None,
             None,
             None,
@@ -885,6 +1130,7 @@ async fn fetch_opencode_go(client: &Client, cfg: &ProviderConfig) -> ProviderQuo
         secondary,
         extra,
         Some("OpenCode Go".into()),
+        None,
         false,
     )
 }
@@ -914,11 +1160,31 @@ fn parse_opencode_window(obj: Option<&Value>, label: &str) -> Option<QuotaWindow
     })
 }
 
-fn resolve_opencode_key(manual: &str) -> Option<String> {
-    let cleaned = clean_token(manual);
+fn resolve_opencode_key(cfg: &ProviderConfig) -> Option<String> {
+    let cleaned = clean_token(&cfg.manual_token);
     if !cleaned.is_empty() {
         return Some(cleaned);
     }
+
+    if cfg.uses_isolated_config_dir() {
+        let dir = PathBuf::from(cfg.normalized_config_dir());
+        let isolated_candidates = [
+            dir.join("opencode").join("auth.json"),
+            dir.join("auth.json"),
+            dir.join("opencode.json"),
+        ];
+        for p in isolated_candidates {
+            if let Ok(raw) = fs::read_to_string(p) {
+                if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                    if let Some(k) = find_opencode_key(&v, false) {
+                        return Some(k);
+                    }
+                }
+            }
+        }
+        return None;
+    }
+
     if let Ok(env_key) = std::env::var("OPENCODE_API_KEY") {
         let trimmed = env_key.trim();
         if !trimmed.is_empty() {
@@ -992,6 +1258,7 @@ async fn fetch_custom_command(cfg: &ProviderConfig) -> ProviderQuotaSnapshot {
             None,
             None,
             None,
+            None,
             false,
         );
     }
@@ -1010,7 +1277,7 @@ async fn fetch_custom_command(cfg: &ProviderConfig) -> ProviderQuotaSnapshot {
     let (code, stdout, stderr) = match exec {
         Ok(res) => res,
         Err(e) => {
-            return make_snapshot(cfg, "error", Some(e), None, None, None, None, false);
+            return make_snapshot(cfg, "error", Some(e), None, None, None, None, None, false);
         }
     };
 
@@ -1020,7 +1287,7 @@ async fn fetch_custom_command(cfg: &ProviderConfig) -> ProviderQuotaSnapshot {
         } else {
             stderr.trim().chars().take(120).collect()
         };
-        return make_snapshot(cfg, "error", Some(msg), None, None, None, None, false);
+        return make_snapshot(cfg, "error", Some(msg), None, None, None, None, None, false);
     }
 
     let json: Value = match serde_json::from_str(stdout.trim()) {
@@ -1030,6 +1297,7 @@ async fn fetch_custom_command(cfg: &ProviderConfig) -> ProviderQuotaSnapshot {
                 cfg,
                 "error",
                 Some("自定义命令未返回合法 JSON".into()),
+                None,
                 None,
                 None,
                 None,
@@ -1086,6 +1354,7 @@ async fn fetch_custom_command(cfg: &ProviderConfig) -> ProviderQuotaSnapshot {
             None,
             None,
             None,
+            None,
             false,
         );
     }
@@ -1099,6 +1368,10 @@ async fn fetch_custom_command(cfg: &ProviderConfig) -> ProviderQuotaSnapshot {
         json.get("note").and_then(|v| v.as_str()).map(|s| s.to_string()),
         json.get("plan")
             .or_else(|| json.get("subtitle"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+        json.get("email")
+            .or_else(|| json.get("account"))
             .and_then(|v| v.as_str())
             .map(|s| s.to_string()),
         false,

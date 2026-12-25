@@ -26,6 +26,7 @@ struct LumaQuotaRegressionRunner {
         testCodexParsing()
         testOpenCodeKeyAndParsing()
         testCustomCommandParsing()
+        testMultiAccountAndResolution()
         testSettingsCompatibility()
         testScreenGeometry()
         testCredentialVaultPermissions()
@@ -70,6 +71,13 @@ struct LumaQuotaRegressionRunner {
         // 3. Non-SUCCESS status rejected (BUG-10.3)
         let errJSON = #"{"status": "ERROR", "groups": [{"name": "Gemini", "buckets": [{"id": "5h", "remaining_percent": 50}]}]}"#
         check(AntigravityProvider.parseAgyJSON(errJSON, config: cfg) == nil, "Rejects status != SUCCESS")
+
+        // 4. Nested user.email extraction for multi-account Antigravity binding
+        let userEmailJSON = """
+        {"status":"SUCCESS","command":{"data":{"user":{"email":"nested@example.com"},"groups":[{"name":"Gemini","buckets":[{"window":"5h","remaining_fraction":0.75}]}]}}}
+        """
+        let userSnap = AntigravityProvider.parseAgyJSON(userEmailJSON, config: cfg)
+        check(userSnap?.accountLabel == "nested@example.com", "Extracts nested user.email in Antigravity JSON")
     }
 
     static func testClaudeParsing() {
@@ -157,6 +165,89 @@ struct LumaQuotaRegressionRunner {
         let cfg = ProviderConfig(id: "c1", kind: .custom, name: "Custom", shortCode: "CST", glyph: "C", themeColor: .emeraldGreen, isEnabled: true, showInRings: true, refreshSeconds: 60, manualToken: "", customCommand: "")
         let snap = CustomCommandProvider.parseCustomJSON(["5h": 150, "weekly": -12], config: cfg)
         check(snap.fiveHour?.remainingPercent == 100.0 && snap.weekly?.remainingPercent == 0.0, "Clamps out-of-range custom JSON values to 0...100")
+    }
+
+    static func testMultiAccountAndResolution() {
+        print("\n-- Multi-Account Isolation, Ring Variants & Resolution Scaling --")
+
+        // 1. Directory normalization strips trailing slash & expands ~ (exact match for Claude Code SHA-256 Keychain hashing)
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        check(ProviderConfig.normalizeDirectoryPath("~/.claude-work/") == "\(home)/.claude-work", "Normalizes ~ and strips trailing slash for CLAUDE_CONFIG_DIR")
+        check(ProviderConfig.normalizeDirectoryPath("  /tmp/test-dir/// ") == "/tmp/test-dir", "Strips multiple trailing slashes & whitespace")
+
+        // 2. Claude Keychain SHA-256 8-hex suffix matches exact literal path
+        let svc = ClaudeProvider.keychainServiceName(forConfigDir: "/Users/demo/.claude-work")
+        let expectedPrefix = "Claude Code-credentials-"
+        check(svc.hasPrefix(expectedPrefix) && svc.count == expectedPrefix.count + 8, "Claude isolated Keychain service has exact 8-hex SHA-256 suffix (\(svc))")
+        let svcDifferent = ClaudeProvider.keychainServiceName(forConfigDir: "/Users/demo/.claude-personal")
+        check(svc != svcDifferent, "Distinct CLAUDE_CONFIG_DIR paths produce distinct Keychain services")
+
+        // 3. Codex auth.json paste + JWT id_token email & chatgpt_account_id extraction
+        let jwtHeader = Data(#"{"alg":"none"}"#.utf8).base64EncodedString().replacingOccurrences(of: "=", with: "")
+        let jwtPayloadStr = #"{"email":"team@example.com","https://api.openai.com/auth":{"chatgpt_account_id":"acct_jwt_999"}}"#
+        let jwtPayload = Data(jwtPayloadStr.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        let fakeJWT = "\(jwtHeader).\(jwtPayload).sig"
+        let authJSON = #"{"tokens":{"access_token":"tok_codex_1","email":"   ","id_token":"\#(fakeJWT)"}}"#
+        let codexManualCfg = ProviderConfig(
+            id: "codex-2", kind: .codex, name: "GPT / Codex", shortCode: "GPT", glyph: "G",
+            themeColor: .pearlWhite, isEnabled: true, showInRings: true, refreshSeconds: 180,
+            manualToken: authJSON, customCommand: "", accountAlias: "团队"
+        )
+        let parsedCodex = CodexProvider.resolveCodexAuth(config: codexManualCfg)
+        check(parsedCodex?.accessToken == "tok_codex_1", "Parses access_token from pasted auth.json")
+        check(parsedCodex?.accountID == "acct_jwt_999", "Extracts chatgpt_account_id from id_token JWT claims")
+        check(parsedCodex?.email == "team@example.com", "Extracts account email from id_token JWT claims")
+
+        // Explicit accountID preserved when raw manual token is provided
+        let codexRawCfg = ProviderConfig(
+            id: "codex-3", kind: .codex, name: "GPT / Codex", shortCode: "GPT", glyph: "G",
+            themeColor: .pearlWhite, isEnabled: true, showInRings: true, refreshSeconds: 180,
+            manualToken: "Bearer raw_tok_abc", customCommand: "", accountAlias: "小号", configDir: "", accountID: "acct_explicit_42"
+        )
+        let parsedRaw = CodexProvider.resolveCodexAuth(config: codexRawCfg)
+        check(parsedRaw?.accessToken == "raw_tok_abc" && parsedRaw?.accountID == "acct_explicit_42", "Preserves explicit ChatGPT-Account-Id with manual token")
+
+        // 4. OpenCode Go isolated configDir reads ONLY isolated directory and never leaks global auth
+        let tmpProfile = FileManager.default.temporaryDirectory.appendingPathComponent("lumaquota_oc_\(UUID().uuidString)")
+        let ocDir = tmpProfile.appendingPathComponent("opencode")
+        try? FileManager.default.createDirectory(at: ocDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpProfile) }
+        try? #"{"opencode-go":"oc_sk_isolated_test_key"}"#.write(to: ocDir.appendingPathComponent("auth.json"), atomically: true, encoding: .utf8)
+        let ocIsoCfg = ProviderConfig(
+            id: "oc-2", kind: .opencodeGo, name: "OpenCode Go", shortCode: "OCG", glyph: "O",
+            themeColor: .electricIndigo, isEnabled: true, showInRings: true, refreshSeconds: 120,
+            manualToken: "", customCommand: "", accountAlias: "副号", configDir: tmpProfile.path
+        )
+        check(OpenCodeGoProvider.resolveAPIKey(config: ocIsoCfg) == "oc_sk_isolated_test_key", "OpenCode Go reads isolated XDG_DATA_HOME/opencode/auth.json")
+        let ocEmptyIsoCfg = ProviderConfig(
+            id: "oc-3", kind: .opencodeGo, name: "OpenCode Go", shortCode: "OCG", glyph: "O",
+            themeColor: .electricIndigo, isEnabled: true, showInRings: true, refreshSeconds: 120,
+            manualToken: "", customCommand: "", accountAlias: "空目录", configDir: "/tmp/nonexistent_lumaquota_dir_xyz"
+        )
+        check(OpenCodeGoProvider.resolveAPIKey(config: ocEmptyIsoCfg) == nil, "OpenCode Go isolated dir NEVER leaks global API key when missing")
+
+        // 5. Same-platform subtle ring variants (0 = classic pure, 1..3 = distinct same-family variants)
+        let p0 = BrandThemeColor.terracottaOrange.variantPalette(variantIndex: 0)
+        let p1 = BrandThemeColor.terracottaOrange.variantPalette(variantIndex: 1)
+        let p2 = BrandThemeColor.terracottaOrange.variantPalette(variantIndex: 2)
+        let p3 = BrandThemeColor.terracottaOrange.variantPalette(variantIndex: 3)
+        check(p0.styleVariant == 0 && p0.gradientColors == BrandThemeColor.terracottaOrange.gradientColors, "Variant 0 preserves exact classic brand palette")
+        check(p1.styleVariant == 1 && p2.styleVariant == 2 && p3.styleVariant == 3, "Variants 1..3 expose distinct styleVariant indices")
+        check(p0.primaryColor != p1.primaryColor && p1.primaryColor != p2.primaryColor, "Sibling variants use distinct harmonious brand hues")
+
+        // 6. Resolution / DPI adaptive scaling
+        check(QuotaStore.recommendedAutoScale(logicalSize: CGSize(width: 1512, height: 982), backingScale: 2.0) == 1.0, "Retina MacBook keeps crisp 1.0x auto scale")
+        check(QuotaStore.recommendedAutoScale(logicalSize: CGSize(width: 1920, height: 1080), backingScale: 1.0) == 1.06, "1x 1080p display gets crisp 1.06x CJK legibility boost")
+        check(QuotaStore.recommendedAutoScale(logicalSize: CGSize(width: 2560, height: 1440), backingScale: 2.0) == 1.10, "Large 1440p logical display gets 1.10x auto scale")
+        check(QuotaStore.recommendedAutoScale(logicalSize: CGSize(width: 3840, height: 2160), backingScale: 1.0) == 1.18, "Large 4K logical display gets 1.18x auto scale")
+
+        // 7. Forward-compatible decoding for legacy LumaQuotaSettings without uiScaleMode/accountAlias
+        let legacySettingsJSON = #"{"maxConcentricRings":3,"providers":[{"id":"claude","kind":"claude","name":"Claude"}]}"#.data(using: .utf8)!
+        let decodedSettings = try? JSONDecoder().decode(LumaQuotaSettings.self, from: legacySettingsJSON)
+        check(decodedSettings?.uiScaleMode == .auto && decodedSettings?.providers.first?.accountAlias == "", "Legacy settings JSON decodes cleanly with default uiScaleMode & accountAlias")
     }
 
     static func testSettingsCompatibility() {

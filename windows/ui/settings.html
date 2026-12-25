@@ -8,21 +8,23 @@
     :root {
       --bg: #141720;
       --card: rgba(255, 255, 255, 0.055);
-      --border: rgba(255, 255, 255, 0.10);
+      --border: rgba(255, 255, 255, 0.11);
       --accent: #22d3ee;
       --danger: #ff4257;
-      --muted: rgba(255, 255, 255, 0.56);
+      --muted: rgba(255, 255, 255, 0.68);
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       background: var(--bg);
       color: #fff;
       font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
-      font-size: 12.5px;
+      font-size: 13px;
       height: 100vh;
       display: flex;
       flex-direction: column;
       overflow: hidden;
+      text-rendering: optimizeLegibility;
+      -webkit-font-smoothing: antialiased;
     }
     .topbar {
       display: flex;
@@ -35,15 +37,15 @@
       padding: 7px 14px;
       border-radius: 99px;
       border: none;
-      background: rgba(255, 255, 255, 0.06);
+      background: rgba(255, 255, 255, 0.07);
       color: var(--muted);
       font-weight: 600;
       cursor: pointer;
     }
-    .tab-btn.active { background: rgba(34, 211, 238, 0.85); color: #0a1018; }
+    .tab-btn.active { background: rgba(34, 211, 238, 0.88); color: #0a1018; }
     .spacer { flex: 1; }
     .btn {
-      padding: 6px 12px;
+      padding: 6px 11px;
       border-radius: 8px;
       border: 1px solid var(--border);
       background: rgba(255, 255, 255, 0.08);
@@ -52,7 +54,8 @@
       font-weight: 600;
       cursor: pointer;
     }
-    .btn:hover { background: rgba(255, 255, 255, 0.15); }
+    .btn:hover { background: rgba(255, 255, 255, 0.16); }
+    .btn:disabled { opacity: 0.35; cursor: default; }
     .btn-primary { background: #0ea5e9; border-color: transparent; }
     .btn-danger { background: #e11d48; border-color: transparent; }
     .content { flex: 1; overflow-y: auto; padding: 16px 18px; }
@@ -64,16 +67,58 @@
       padding: 12px 14px;
       margin-bottom: 12px;
     }
+    .slot-bar {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      background: rgba(255, 255, 255, 0.045);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 12px;
+      margin-bottom: 12px;
+    }
+    .slot-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 8px;
+      border-radius: 99px;
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+    }
+    .slot-pill button {
+      border: none;
+      background: transparent;
+      color: rgba(255, 255, 255, 0.72);
+      cursor: pointer;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 0 2px;
+    }
+    .notice-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: rgba(34, 211, 238, 0.12);
+      border: 1px solid rgba(34, 211, 238, 0.32);
+      border-radius: 9px;
+      padding: 8px 11px;
+      margin-bottom: 12px;
+      font-size: 11.5px;
+    }
     .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 0; }
-    .row + .row { border-top: 1px solid rgba(255, 255, 255, 0.07); }
-    .desc { font-size: 10.5px; color: var(--muted); margin-top: 2px; }
+    .row + .row { border-top: 1px solid rgba(255, 255, 255, 0.08); }
+    .desc { font-size: 11px; color: var(--muted); margin-top: 2px; }
     input[type="text"], input[type="password"], select {
-      background: rgba(0, 0, 0, 0.35);
+      background: rgba(0, 0, 0, 0.38);
       border: 1px solid var(--border);
       border-radius: 7px;
       color: #fff;
       padding: 5px 8px;
-      font-size: 11.5px;
+      font-size: 12px;
     }
     .swatches { display: flex; gap: 6px; }
     .swatch {
@@ -81,7 +126,7 @@
       border: 2px solid transparent;
     }
     .swatch.active { border-color: #fff; }
-    .seg-group { display: inline-flex; background: rgba(0, 0, 0, 0.35); border-radius: 8px; padding: 2px; }
+    .seg-group { display: inline-flex; background: rgba(0, 0, 0, 0.38); border-radius: 8px; padding: 2px; }
     .seg-btn {
       padding: 4px 11px; border: none; border-radius: 6px; background: transparent;
       color: var(--muted); font-weight: 600; cursor: pointer;
@@ -91,7 +136,7 @@
 </head>
 <body>
   <div class="topbar">
-    <button class="tab-btn active" data-tab="providers">平台与顺序</button>
+    <button class="tab-btn active" data-tab="providers">账号与顺序</button>
     <button class="tab-btn" data-tab="appearance">外观与报警</button>
     <button class="tab-btn" data-tab="about">通用与开源</button>
     <div class="spacer"></div>
@@ -101,87 +146,340 @@
 
   <script>
     const invoke = window.__TAURI__?.core?.invoke;
+    const listen = window.__TAURI__?.event?.listen;
     const COLOR_MAP = {
       auroraCyan: "#28e8b5", terracottaOrange: "#fa7329", pearlWhite: "#e2edf8",
       electricIndigo: "#8b7dff", emeraldGreen: "#14c78f", rosePink: "#f5427a", amberGold: "#faa81f"
     };
+    const KIND_DEFAULTS = {
+      antigravity: { name: "Antigravity", shortCode: "AGY", glyph: "✦", color: "auroraCyan", refresh: 30 },
+      claude:      { name: "Claude",      shortCode: "CLD", glyph: "✳", color: "terracottaOrange", refresh: 180 },
+      codex:       { name: "GPT / Codex", shortCode: "GPT", glyph: "G", color: "pearlWhite", refresh: 180 },
+      opencodeGo:  { name: "OpenCode Go", shortCode: "OCG", glyph: "O", color: "electricIndigo", refresh: 120 },
+      custom:      { name: "Custom AI",   shortCode: "CST", glyph: "C", color: "emeraldGreen", refresh: 60 },
+    };
+    const DEFAULT_BASE_IDS = new Set(["antigravity", "claude", "codex", "opencode-go"]);
+
     let tab = "providers";
     let appState = null;
+    let showAddForm = false;
+    let addKind = "claude";
+    let addAlias = "账号 2";
+    let addDir = "~/.lumaquota/profiles/claude-2";
+    let addCustomName = "";
+    let addCustomCode = "";
+    let addCustomCmd = `Write-Output '{"5h": 85, "weekly": 70, "plan": "Custom"}'`;
+    let noticeMsg = null;
+
     let draftTokens = {};
     let draftCmds = {};
+    let draftDirs = {};
+    let draftAccIds = {};
+    let pendingStateRender = false;
+    let focusRenderTimer = null;
+    let pointerDownInContent = false;
+
+    function esc(s) {
+      return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    function normalizeDirLocal(raw) {
+      return String(raw || "").trim().replace(/[\\/]+$/, "");
+    }
+
+    function visibleRingProviders() {
+      const s = appState.settings;
+      const cap = Math.max(1, Math.min(4, s.maxConcentricRings || 4));
+      const cached = new Set(appState.cachedIds || []);
+      const pinned = s.providers.filter((p) => p.isEnabled && p.showInRings);
+      if (s.hideUnconfiguredRings) {
+        const active = pinned.filter((p) => {
+          const st = appState.snapshots[p.id]?.status;
+          return (st !== "notConfigured" && st !== "idle") || cached.has(p.id);
+        });
+        if (active.length > 0) return active.slice(0, cap);
+      }
+      return pinned.slice(0, cap);
+    }
+
+    function canDelete(p) {
+      if (p.kind === "custom") return true;
+      const count = appState.settings.providers.filter((x) => x.kind === p.kind).length;
+      return count >= 2 || !DEFAULT_BASE_IDS.has(p.id);
+    }
 
     async function load() {
       appState = await invoke("get_state");
       render();
+      if (listen) {
+        await listen("lumaquota://state", (ev) => {
+          appState = ev.payload;
+          const active = document.activeElement;
+          const isEditingField = active && (active.tagName === "INPUT" || active.tagName === "SELECT" || active.tagName === "TEXTAREA");
+          if (isEditingField) {
+            pendingStateRender = true;
+          } else {
+            pendingStateRender = false;
+            render();
+          }
+        });
+      }
+      document.addEventListener("pointerdown", () => {
+        pointerDownInContent = true;
+        clearTimeout(focusRenderTimer);
+      }, true);
+      document.addEventListener("pointerup", () => {
+        pointerDownInContent = false;
+      }, true);
+      document.addEventListener("focusout", (e) => {
+        if (!pendingStateRender) return;
+        if (e.relatedTarget && e.relatedTarget.closest?.("button, input, select, textarea")) return;
+        clearTimeout(focusRenderTimer);
+        focusRenderTimer = setTimeout(() => {
+          if (pointerDownInContent) return;
+          const active = document.activeElement;
+          const stillEditing = active && (active.tagName === "INPUT" || active.tagName === "SELECT" || active.tagName === "TEXTAREA");
+          if (!stillEditing && pendingStateRender) {
+            pendingStateRender = false;
+            render();
+          }
+        }, 220);
+      });
     }
 
-    async function commitSettings() {
-      appState = await invoke("save_app_settings", { settings: appState.settings });
+    async function commitSettings(tokenUpdates = null) {
+      const args = tokenUpdates
+        ? { settings: appState.settings, tokenUpdates }
+        : { settings: appState.settings };
+      appState = await invoke("save_app_settings", args);
+      pendingStateRender = false;
       render();
+    }
+
+    function togglePin(id) {
+      const s = appState.settings;
+      const p = s.providers.find((x) => x.id === id);
+      if (!p) return;
+      const vis = visibleRingProviders();
+      const visIds = new Set(vis.map((x) => x.id));
+      const cap = Math.max(1, Math.min(4, s.maxConcentricRings || 4));
+      const isShownOnRing = p.isEnabled && p.showInRings && visIds.has(id);
+
+      if (isShownOnRing) {
+        p.showInRings = false;
+        noticeMsg = null;
+        commitSettings();
+        return;
+      }
+
+      if (p.isEnabled && p.showInRings && !isShownOnRing) {
+        noticeMsg = "该账号尚未登录（已受「自动隐藏未登录空环」隐藏），请先完成登录或在外观设置中关闭自动隐藏。";
+        render();
+        return;
+      }
+
+      if (vis.length >= cap) {
+        noticeMsg = `当前已展示 ${cap} 个圆环，请先取消上方某个已展示的环，再点击「上环」补充。`;
+        render();
+        return;
+      }
+
+      let pinnedCount = s.providers.filter((x) => x.isEnabled && x.showInRings).length;
+      let toRelease = Math.max(0, pinnedCount - (cap - 1));
+      for (const h of s.providers) {
+        if (toRelease <= 0) break;
+        if (h.isEnabled && h.showInRings && !visIds.has(h.id)) {
+          h.showInRings = false;
+          toRelease -= 1;
+        }
+      }
+      p.isEnabled = true;
+      p.showInRings = true;
+      noticeMsg = null;
+      commitSettings();
+    }
+
+    function prepareAddDefaults(kind) {
+      addKind = kind;
+      const existingDirs = new Set(appState.settings.providers.map((x) => normalizeDirLocal(x.configDir)).filter(Boolean));
+      const prefix = kind === "claude" ? "claude" : kind === "codex" ? "codex" : kind === "opencodeGo" ? "opencode" : "";
+      let nextNum = Math.max(2, appState.settings.providers.filter((x) => x.kind === kind).length + 1);
+      if (prefix) {
+        while (
+          existingDirs.has(`~/.lumaquota/profiles/${prefix}-${nextNum}`) ||
+          [...existingDirs].some((d) => d.endsWith(`/${prefix}-${nextNum}`) || d.endsWith(`\\${prefix}-${nextNum}`))
+        ) {
+          nextNum += 1;
+        }
+        addDir = `~/.lumaquota/profiles/${prefix}-${nextNum}`;
+      } else {
+        addDir = "";
+      }
+      addAlias = kind === "custom" ? "" : `账号 ${nextNum}`;
     }
 
     function render() {
       if (!appState) return;
       const el = document.getElementById("content");
       const s = appState.settings;
+      const cap = Math.max(1, Math.min(4, s.maxConcentricRings || 4));
+      const visRings = visibleRingProviders();
+      const visMap = new Map(visRings.map((p, idx) => [p.id, idx]));
+
       if (tab === "providers") {
         el.innerHTML = `
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-            <div><div style="font-weight:700">订阅平台列表（由外环 → 内环）</div><div class="desc">自动读取本机 CLI 登录态，或填入 Token / 自定义 PowerShell JSON 脚本</div></div>
-            <button class="btn btn-primary" id="btn-add-custom">+ 添加自定义平台</button>
+            <div>
+              <div style="font-weight:700;font-size:13.5px">订阅账号列表（由外环 → 内环）</div>
+              <div class="desc">支持单平台多账号，最多任选 ${cap} 个上环展示与预警；其余已启用账号在展开完整态查看。</div>
+            </div>
+            <button class="btn btn-primary" id="btn-toggle-add">+ 添加账号 / 平台</button>
           </div>
+
+          <div class="slot-bar">
+            <span style="font-size:11px;font-weight:700;color:${visRings.length >= cap ? "#ffd059" : "var(--muted)"}">圆环槽位 ${visRings.length}/${cap}</span>
+            ${visRings.length === 0 ? `<span class="desc" style="margin:0">暂无上环账号</span>` : visRings.map((p, idx) => {
+              const hex = COLOR_MAP[p.themeColor] || "#22d3ee";
+              const title = p.accountAlias ? `${p.name} · ${p.accountAlias}` : p.name;
+              return `<span class="slot-pill" style="background:${hex}22;border-color:${hex}55">
+                <span style="width:6px;height:6px;border-radius:50%;background:${hex}"></span>
+                #${idx + 1} ${esc(title)}
+                <button data-unpin="${esc(p.id)}" title="取消此环展示（其余圆环自动收缩）">×</button>
+              </span>`;
+            }).join("")}
+          </div>
+
+          ${noticeMsg ? `<div class="notice-bar"><span>${esc(noticeMsg)}</span><button class="btn" id="btn-close-notice" style="padding:3px 8px">关闭</button></div>` : ""}
+
+          ${showAddForm ? `
+            <div class="card" style="border-color:rgba(34,211,238,.40);background:rgba(34,211,238,.08)">
+              <div style="font-weight:700;margin-bottom:8px">新增平台账号或自定义脚本</div>
+              <div class="row">
+                <select id="sel-add-kind">
+                  <option value="claude" ${addKind === "claude" ? "selected" : ""}>Claude</option>
+                  <option value="codex" ${addKind === "codex" ? "selected" : ""}>GPT / Codex</option>
+                  <option value="opencodeGo" ${addKind === "opencodeGo" ? "selected" : ""}>OpenCode Go</option>
+                  <option value="antigravity" ${addKind === "antigravity" ? "selected" : ""}>Antigravity</option>
+                  <option value="custom" ${addKind === "custom" ? "selected" : ""}>自定义 PowerShell JSON</option>
+                </select>
+                ${addKind === "custom" ? `
+                  <input type="text" id="inp-add-cname" placeholder="平台名称 (如 DeepSeek)" value="${esc(addCustomName)}" style="flex:1"/>
+                  <input type="text" id="inp-add-ccode" placeholder="缩写" value="${esc(addCustomCode)}" style="width:70px"/>
+                ` : `
+                  <input type="text" id="inp-add-alias" placeholder="账号别名（如 主力 / 团队 / 小号）" value="${esc(addAlias)}" style="flex:1"/>
+                `}
+              </div>
+              ${addKind === "custom" ? `
+                <div class="row"><input type="text" id="inp-add-ccmd" style="flex:1;font-family:Consolas,monospace" value="${esc(addCustomCmd)}"/></div>
+              ` : (["claude", "codex", "opencodeGo"].includes(addKind) ? `
+                <div class="row">
+                  <span class="desc">隔离目录</span>
+                  <input type="text" id="inp-add-dir" style="flex:1;font-family:Consolas,monospace" value="${esc(addDir)}" placeholder="留空使用默认 CLI 路径"/>
+                </div>
+              ` : `<div class="desc" style="padding:6px 0">agy 使用全局单登录态；添加多账号后每次切号登录将按邮箱自动归档并保留上次缓存。</div>`)}
+              <div class="row" style="justify-content:flex-end">
+                <button class="btn" id="btn-cancel-add">取消</button>
+                <button class="btn btn-primary" id="btn-confirm-add">确认添加</button>
+              </div>
+            </div>
+          ` : ""}
+
           ${s.providers.map((p, idx) => {
             const snap = appState.snapshots[p.id];
+            const configuredTokens = new Set(appState.configuredTokenIds || []);
+            const hasSavedToken = configuredTokens.has(p.id);
+            const ringIdx = visMap.has(p.id) ? visMap.get(p.id) : null;
+            const isOnRing = ringIdx !== null;
+            const title = p.accountAlias ? `${p.name} · ${p.accountAlias}` : p.name;
             const stText = snap?.status === "ready"
-              ? `已连接 · 5h ${snap.fiveHour ? Math.round(snap.fiveHour.remainingPercent) + "%" : "--"} · 周 ${snap.weekly ? Math.round(snap.weekly.remainingPercent) + "%" : "--"}`
+              ? `${snap.isStale ? "上次缓存" : "已连接"} · 5h ${snap.fiveHour ? Math.round(snap.fiveHour.remainingPercent) + "%" : "--"} · 周 ${snap.weekly ? Math.round(snap.weekly.remainingPercent) + "%" : "--"}${snap.accountLabel ? ` (${snap.accountLabel})` : ""}`
               : (snap?.statusMessage || "待接入");
-            const tokenVal = draftTokens[p.id] ?? p.manualToken ?? "";
+            const tokenVal = draftTokens[p.id] ?? "";
             const cmdVal = draftCmds[p.id] ?? p.customCommand ?? "";
+            const dirVal = draftDirs[p.id] ?? p.configDir ?? "";
+            const accVal = draftAccIds[p.id] ?? p.accountId ?? "";
+            const supportsDir = ["claude", "codex", "opencodeGo"].includes(p.kind);
+            const tokenHint = hasSavedToken
+              ? "已安全保存手动 Token（留空保持不变，输入新值可覆盖）"
+              : (p.kind === "codex" ? "留空读目录 auth.json，或粘贴 Token / 整段 auth.json" : "留空读目录凭证，或粘贴手动 Token");
             return `
               <div class="card">
-                <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
+                <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
                   <span style="width:12px;height:12px;border-radius:50%;background:${COLOR_MAP[p.themeColor] || "#22d3ee"}"></span>
-                  <div style="flex:1"><div style="font-weight:700">${p.name} <span style="font-size:10px;color:var(--muted)">(${p.shortCode})</span></div><div class="desc">${stText}</div></div>
-                  <button class="btn" data-move="${p.id}:-1" ${idx === 0 ? "disabled" : ""}>↑</button>
-                  <button class="btn" data-move="${p.id}:1" ${idx === s.providers.length - 1 ? "disabled" : ""}>↓</button>
-                  <label><input type="checkbox" data-enable="${p.id}" ${p.isEnabled ? "checked" : ""}/> 启用</label>
+                  <div style="flex:1;min-width:0">
+                    <div style="font-weight:700">${esc(title)} <span style="font-size:10px;color:${isOnRing ? "#22d3ee" : "var(--muted)"}">${isOnRing ? `· 第 ${ringIdx + 1} 环` : (p.isEnabled ? "· 仅展开态" : "· 已停用")}</span></div>
+                    <div class="desc">${esc(stText)}</div>
+                  </div>
+                  ${p.isEnabled ? `<button class="btn" data-pin="${esc(p.id)}">${isOnRing ? "取消环" : "上环"}</button>` : ""}
+                  <button class="btn" data-move="${esc(p.id)}:-1" ${idx === 0 ? "disabled" : ""}>↑</button>
+                  <button class="btn" data-move="${esc(p.id)}:1" ${idx === s.providers.length - 1 ? "disabled" : ""}>↓</button>
+                  <label style="white-space:nowrap"><input type="checkbox" data-enable="${esc(p.id)}" ${p.isEnabled ? "checked" : ""}/> 启用</label>
                 </div>
                 <div class="row">
+                  <span class="desc">账号别名</span>
+                  <input type="text" style="width:180px" placeholder="如 主力 / 团队 / 小号" value="${esc(p.accountAlias || "")}" data-alias="${esc(p.id)}"/>
+                  <div class="spacer"></div>
                   <span class="desc">品牌配色</span>
                   <div class="swatches">
-                    ${Object.entries(COLOR_MAP).map(([k, hex]) => `<span class="swatch ${p.themeColor === k ? "active" : ""}" style="background:${hex}" data-color="${p.id}:${k}"></span>`).join("")}
+                    ${Object.entries(COLOR_MAP).map(([k, hex]) => `<span class="swatch ${p.themeColor === k ? "active" : ""}" style="background:${hex}" data-color="${esc(p.id)}:${k}"></span>`).join("")}
                   </div>
                 </div>
+                ${supportsDir ? `
+                  <div class="row">
+                    <span class="desc">配置目录</span>
+                    <input type="text" style="flex:1;font-family:Consolas,monospace" placeholder="留空用默认 CLI 目录；多账号填独立目录" value="${esc(dirVal)}" data-dir="${esc(p.id)}"/>
+                  </div>
+                ` : ""}
                 ${p.kind === "custom" ? `
                   <div class="row">
-                    <input type="text" style="flex:1;font-family:Consolas,monospace" placeholder='powershell 输出 JSON: {"5h":80,"weekly":65}' value="${cmdVal.replace(/"/g, "&quot;")}" data-cmd="${p.id}"/>
-                    <button class="btn btn-primary" data-save-test="${p.id}">保存并测试</button>
-                    <button class="btn btn-danger" data-del="${p.id}">删除</button>
+                    <input type="text" style="flex:1;font-family:Consolas,monospace" placeholder='powershell 输出 JSON: {"5h":80,"weekly":65}' value="${esc(cmdVal)}" data-cmd="${esc(p.id)}"/>
+                    <button class="btn btn-primary" data-save-test="${esc(p.id)}">保存并测试</button>
+                    <button class="btn btn-danger" data-del="${esc(p.id)}">删除</button>
                   </div>
-                ` : (p.kind !== "antigravity" ? `
+                ` : (p.kind === "antigravity" ? `
                   <div class="row">
-                    <input type="password" style="flex:1" placeholder="留空自动读取本机 CLI 凭证，或粘贴手动 Token" value="${tokenVal.replace(/"/g, "&quot;")}" data-token="${p.id}"/>
-                    <button class="btn btn-primary" data-save-test="${p.id}">保存并测试</button>
+                    <span class="desc">绑定邮箱</span>
+                    <input type="text" style="flex:1" placeholder="自动识别 agy 登录邮箱；切号自动保留缓存" value="${esc(accVal)}" data-accid="${esc(p.id)}"/>
+                    <button class="btn" data-login="${esc(p.id)}">终端登录</button>
+                    <button class="btn btn-primary" data-save-test="${esc(p.id)}">保存并测试</button>
+                    ${canDelete(p) ? `<button class="btn btn-danger" data-del="${esc(p.id)}">删除</button>` : ""}
                   </div>
                 ` : `
-                  <div class="row"><span class="desc">自动调用本机 agy usage --json</span><button class="btn" data-test="${p.id}">立即测试</button></div>
+                  <div class="row">
+                    <input type="password" style="flex:1" placeholder="${tokenHint}" value="${esc(tokenVal)}" data-token="${esc(p.id)}"/>
+                    ${hasSavedToken ? `<button class="btn" data-clear-token="${esc(p.id)}">清空</button>` : ""}
+                    ${p.kind === "codex" ? `<input type="text" style="width:130px;font-family:Consolas,monospace" placeholder="可选 Account ID" value="${esc(accVal)}" data-accid="${esc(p.id)}"/>` : ""}
+                    ${["claude", "codex"].includes(p.kind) ? `<button class="btn" data-login="${esc(p.id)}">终端登录</button>` : ""}
+                    <button class="btn btn-primary" data-save-test="${esc(p.id)}">保存并测试</button>
+                    ${canDelete(p) ? `<button class="btn btn-danger" data-del="${esc(p.id)}">删除</button>` : ""}
+                  </div>
                 `)}
               </div>`;
           }).join("")}
         `;
       } else if (tab === "appearance") {
         const thresholds = [0, 5, 10, 15, 20, 25, 30, 40, 50, 60, 70, 80];
+        const scaleMode = s.uiScaleMode || "auto";
         el.innerHTML = `
-          <div class="section-title">同心圆视觉参数</div>
+          <div class="section-title">同心圆与分辨率适配</div>
           <div class="card">
             <div class="row">
-              <div><div style="font-weight:600">同心圆同时显示上限</div><div class="desc">最多 4 环以保持精致克制，超出平台仍在展开卡片展示</div></div>
+              <div><div style="font-weight:600">同心圆同时显示上限</div><div class="desc">最多 4 环以保持精致克制，超出账号在展开卡片展示</div></div>
               <div class="seg-group">
                 ${[1, 2, 3, 4].map((n) => `<button class="seg-btn ${s.maxConcentricRings === n ? "active" : ""}" data-cap="${n}">${n} 环</button>`).join("")}
               </div>
             </div>
             <div class="row">
-              <div><div style="font-weight:600">自动隐藏未登录平台的空环</div><div class="desc">仅隐藏未配置平台，短暂错误保留旧数据不闪退</div></div>
+              <div><div style="font-weight:600">界面字号与分辨率适配</div><div class="desc">自动适配 1080p/1440p 普分屏与 4K/高 DPI 屏，像素对齐保证字体清晰可读</div></div>
+              <select id="sel-scale">
+                <option value="auto" ${scaleMode === "auto" ? "selected" : ""}>自动适配</option>
+                <option value="standard" ${scaleMode === "standard" ? "selected" : ""}>标准 100%</option>
+                <option value="comfortable" ${scaleMode === "comfortable" ? "selected" : ""}>舒适 112%</option>
+                <option value="large" ${scaleMode === "large" ? "selected" : ""}>大字 122%</option>
+              </select>
+            </div>
+            <div class="row">
+              <div><div style="font-weight:600">自动隐藏未登录平台的空环</div><div class="desc">仅隐藏从未配置的默认平台，已用过的账号与短暂错误保留原环位</div></div>
               <input type="checkbox" id="chk-hide-unconf" ${s.hideUnconfiguredRings ? "checked" : ""}/>
             </div>
           </div>
@@ -189,7 +487,7 @@
           <div class="section-title">额度低余量闪烁报警</div>
           <div class="card">
             <div class="row">
-              <div><div style="font-weight:600">开启低额度红光呼吸闪烁提示</div><div class="desc">点击查看详情或鼠标移入查看后自动关闭</div></div>
+              <div><div style="font-weight:600">开启低额度红光呼吸闪烁提示</div><div class="desc">仅针对当前圆环展示中的账号（最多 4 个）预警，其余未上环账号不打扰</div></div>
               <input type="checkbox" id="chk-alert" ${s.quotaAlertEnabled ? "checked" : ""}/>
             </div>
             <div class="row">
@@ -201,7 +499,7 @@
               <select id="sel-fh-th">${thresholds.map((v) => `<option value="${v}" ${s.fiveHourAlertThreshold === v ? "selected" : ""}>${v === 0 ? "关闭" : `≤ ${v}%`}</option>`).join("")}</select>
             </div>
             <div class="row">
-              <span class="desc">预览桌面红光呼吸闪烁提示</span>
+              <span class="desc">预览桌面 120Hz+ 纯 GPU 红光呼吸闪烁提示</span>
               <button class="btn btn-danger" id="btn-test-alert">测试闪烁效果</button>
             </div>
           </div>
@@ -230,9 +528,9 @@
         el.innerHTML = `
           <div class="section-title">开源信息</div>
           <div class="card">
-            <div style="font-weight:700;margin-bottom:6px">LumaQuota v1.0.0 (Windows Edition) · MIT License</div>
+            <div style="font-weight:700;margin-bottom:6px">LumaQuota v1.1.0 (Windows Edition) · MIT License</div>
             <div class="desc" style="line-height:1.6">
-              原生 Rust + Tauri 2 构建，1:1 还原 macOS 端单轨双层同心圆、背后滑出毛玻璃抽屉、贴边自动隐身小耳片与自定义低额度报警。零中转服务器，纯本地读取官方 CLI 凭证。
+              原生 Rust + Tauri 2 构建，1:1 还原 macOS 端单轨双层同心圆、单平台多账号隔离与同色系微变奏、120Hz+ GPU 丝滑动画、全分辨率自适应清晰字体与自定义低额度报警。
             </div>
           </div>
         `;
@@ -241,12 +539,80 @@
     }
 
     function bindEvents() {
-      const s = appState.settings;
+      // Always read `appState.settings` dynamically inside handlers (never close over stale `s` across deferred `lumaquota://state` updates!)
+      document.getElementById("btn-toggle-add")?.addEventListener("click", () => {
+        showAddForm = !showAddForm;
+        if (showAddForm) prepareAddDefaults(addKind);
+        render();
+      });
+      document.getElementById("btn-close-notice")?.addEventListener("click", () => { noticeMsg = null; render(); });
+      document.getElementById("sel-add-kind")?.addEventListener("change", (e) => { prepareAddDefaults(e.target.value); render(); });
+      document.getElementById("inp-add-alias")?.addEventListener("input", (e) => { addAlias = e.target.value; });
+      document.getElementById("inp-add-dir")?.addEventListener("input", (e) => { addDir = e.target.value; });
+      document.getElementById("inp-add-cname")?.addEventListener("input", (e) => { addCustomName = e.target.value; });
+      document.getElementById("inp-add-ccode")?.addEventListener("input", (e) => { addCustomCode = e.target.value; });
+      document.getElementById("inp-add-ccmd")?.addEventListener("input", (e) => { addCustomCmd = e.target.value; });
+      document.getElementById("btn-cancel-add")?.addEventListener("click", () => { showAddForm = false; render(); });
+      document.getElementById("btn-confirm-add")?.addEventListener("click", async () => {
+        const s = appState.settings;
+        const meta = KIND_DEFAULTS[addKind] || KIND_DEFAULTS.custom;
+        const id = `${addKind}-${Math.random().toString(36).slice(2, 8)}`;
+        const vis = visibleRingProviders();
+        const cap = Math.max(1, Math.min(4, s.maxConcentricRings || 4));
+        const canPin = vis.length < cap;
+        const visIds = new Set(vis.map((x) => x.id));
+        if (canPin) {
+          let pinnedCount = s.providers.filter((x) => x.isEnabled && x.showInRings).length;
+          let toRelease = Math.max(0, pinnedCount - (cap - 1));
+          for (const h of s.providers) {
+            if (toRelease <= 0) break;
+            if (h.isEnabled && h.showInRings && !visIds.has(h.id)) { h.showInRings = false; toRelease -= 1; }
+          }
+        }
+        // Bind existing primary Antigravity account email if adding a 2nd AGY slot
+        if (addKind === "antigravity") {
+          const firstAgy = s.providers.find((x) => x.kind === "antigravity");
+          const firstSnap = firstAgy && appState.snapshots[firstAgy.id];
+          if (firstAgy && !firstAgy.accountId && firstSnap?.accountLabel) {
+            firstAgy.accountId = firstSnap.accountLabel;
+            if (!firstAgy.accountAlias) firstAgy.accountAlias = "主账号";
+          }
+        }
+        const name = addKind === "custom" ? (addCustomName.trim() || "Custom AI") : meta.name;
+        const shortCode = addKind === "custom"
+          ? ((addCustomCode.trim() || name.slice(0, 3)).toUpperCase().slice(0, 4))
+          : meta.shortCode;
+        s.providers.push({
+          id,
+          kind: addKind,
+          name,
+          shortCode,
+          glyph: addKind === "custom" ? name.slice(0, 1).toUpperCase() : meta.glyph,
+          themeColor: meta.color,
+          isEnabled: true,
+          showInRings: canPin,
+          refreshSeconds: meta.refresh,
+          manualToken: "",
+          customCommand: addKind === "custom" ? addCustomCmd.trim() : "",
+          accountAlias: addKind === "custom" ? "" : addAlias.trim(),
+          configDir: ["claude", "codex", "opencodeGo"].includes(addKind) ? addDir.trim() : "",
+          accountId: ""
+        });
+        showAddForm = false;
+        await commitSettings();
+        appState = await invoke("refresh_provider", { id });
+        render();
+      });
+
+      document.querySelectorAll("[data-unpin]").forEach((btn) => btn.addEventListener("click", () => togglePin(btn.dataset.unpin)));
+      document.querySelectorAll("[data-pin]").forEach((btn) => btn.addEventListener("click", () => togglePin(btn.dataset.pin)));
       document.querySelectorAll("[data-enable]").forEach((cb) => cb.addEventListener("change", () => {
+        const s = appState.settings;
         const p = s.providers.find((x) => x.id === cb.dataset.enable);
         if (p) { p.isEnabled = cb.checked; commitSettings(); }
       }));
       document.querySelectorAll("[data-move]").forEach((btn) => btn.addEventListener("click", () => {
+        const s = appState.settings;
         const [id, dir] = btn.dataset.move.split(":");
         const i = s.providers.findIndex((x) => x.id === id);
         const j = i + Number(dir);
@@ -255,57 +621,77 @@
           commitSettings();
         }
       }));
+      document.querySelectorAll("[data-alias]").forEach((inp) => inp.addEventListener("change", () => {
+        const s = appState.settings;
+        const p = s.providers.find((x) => x.id === inp.dataset.alias);
+        if (p) { p.accountAlias = inp.value.trim().slice(0, 16); commitSettings(); }
+      }));
       document.querySelectorAll("[data-color]").forEach((sw) => sw.addEventListener("click", () => {
+        const s = appState.settings;
         const [id, color] = sw.dataset.color.split(":");
         const p = s.providers.find((x) => x.id === id);
         if (p) { p.themeColor = color; commitSettings(); }
       }));
-      document.querySelectorAll("[data-token]").forEach((inp) => inp.addEventListener("input", () => {
-        draftTokens[inp.dataset.token] = inp.value;
-      }));
-      document.querySelectorAll("[data-cmd]").forEach((inp) => inp.addEventListener("input", () => {
-        draftCmds[inp.dataset.cmd] = inp.value;
-      }));
+      document.querySelectorAll("[data-token]").forEach((inp) => inp.addEventListener("input", () => { draftTokens[inp.dataset.token] = inp.value; }));
+      document.querySelectorAll("[data-cmd]").forEach((inp) => inp.addEventListener("input", () => { draftCmds[inp.dataset.cmd] = inp.value; }));
+      document.querySelectorAll("[data-dir]").forEach((inp) => inp.addEventListener("input", () => { draftDirs[inp.dataset.dir] = inp.value; }));
+      document.querySelectorAll("[data-accid]").forEach((inp) => inp.addEventListener("input", () => { draftAccIds[inp.dataset.accid] = inp.value; }));
       document.querySelectorAll("[data-save-test]").forEach((btn) => btn.addEventListener("click", async () => {
+        const s = appState.settings;
         const id = btn.dataset.saveTest;
         const p = s.providers.find((x) => x.id === id);
         if (!p) return;
-        if (id in draftTokens) p.manualToken = draftTokens[id];
+        let tokenUpdates = null;
+        if (id in draftTokens && draftTokens[id].trim() !== "") {
+          tokenUpdates = { [id]: draftTokens[id].trim() };
+        }
         if (id in draftCmds) p.customCommand = draftCmds[id];
-        delete draftTokens[id]; delete draftCmds[id];
-        await commitSettings();
+        if (id in draftDirs) p.configDir = draftDirs[id];
+        if (id in draftAccIds) p.accountId = draftAccIds[id].trim();
+        delete draftTokens[id]; delete draftCmds[id]; delete draftDirs[id]; delete draftAccIds[id];
+        await commitSettings(tokenUpdates);
         appState = await invoke("refresh_provider", { id });
         render();
       }));
-      document.querySelectorAll("[data-test]").forEach((btn) => btn.addEventListener("click", async () => {
-        appState = await invoke("refresh_provider", { id: btn.dataset.test });
+      document.querySelectorAll("[data-clear-token]").forEach((btn) => btn.addEventListener("click", async () => {
+        const id = btn.dataset.clearToken;
+        delete draftTokens[id];
+        await commitSettings({ [id]: "" });
+        appState = await invoke("refresh_provider", { id });
+        render();
+      }));
+      document.querySelectorAll("[data-login]").forEach((btn) => btn.addEventListener("click", async () => {
+        const s = appState.settings;
+        const id = btn.dataset.login;
+        const p = s.providers.find((x) => x.id === id);
+        if (!p) return;
+        if (id in draftDirs) { p.configDir = draftDirs[id]; delete draftDirs[id]; await commitSettings(); }
+        try {
+          const cmd = await invoke("open_terminal_login", { kind: p.kind, configDir: p.configDir || "" });
+          noticeMsg = `已启动终端登录命令：${cmd}（授权完成后点“保存并测试”）`;
+        } catch (err) {
+          noticeMsg = String(err);
+        }
         render();
       }));
       document.querySelectorAll("[data-del]").forEach((btn) => btn.addEventListener("click", () => {
-        s.providers = s.providers.filter((x) => x.id !== btn.dataset.del);
+        const s = appState.settings;
+        const id = btn.dataset.del;
+        s.providers = s.providers.filter((x) => x.id !== id);
         commitSettings();
       }));
-      document.getElementById("btn-add-custom")?.addEventListener("click", () => {
-        const id = "custom-" + Math.random().toString(36).slice(2, 8);
-        s.providers.push({
-          id, kind: "custom", name: "Custom AI", shortCode: "CST", glyph: "C",
-          themeColor: "emeraldGreen", isEnabled: true, showInRings: true,
-          refreshSeconds: 60, manualToken: "",
-          customCommand: `Write-Output '{"5h": 85, "weekly": 70, "plan": "Custom"}'`
-        });
-        commitSettings();
-      });
       document.querySelectorAll("[data-cap]").forEach((btn) => btn.addEventListener("click", () => {
-        s.maxConcentricRings = Number(btn.dataset.cap);
+        appState.settings.maxConcentricRings = Number(btn.dataset.cap);
         commitSettings();
       }));
-      document.getElementById("chk-hide-unconf")?.addEventListener("change", (e) => { s.hideUnconfiguredRings = e.target.checked; commitSettings(); });
-      document.getElementById("chk-alert")?.addEventListener("change", (e) => { s.quotaAlertEnabled = e.target.checked; commitSettings(); });
-      document.getElementById("sel-wk-th")?.addEventListener("change", (e) => { s.weeklyAlertThreshold = Number(e.target.value); commitSettings(); });
-      document.getElementById("sel-fh-th")?.addEventListener("change", (e) => { s.fiveHourAlertThreshold = Number(e.target.value); commitSettings(); });
+      document.getElementById("sel-scale")?.addEventListener("change", (e) => { appState.settings.uiScaleMode = e.target.value; commitSettings(); });
+      document.getElementById("chk-hide-unconf")?.addEventListener("change", (e) => { appState.settings.hideUnconfiguredRings = e.target.checked; commitSettings(); });
+      document.getElementById("chk-alert")?.addEventListener("change", (e) => { appState.settings.quotaAlertEnabled = e.target.checked; commitSettings(); });
+      document.getElementById("sel-wk-th")?.addEventListener("change", (e) => { appState.settings.weeklyAlertThreshold = Number(e.target.value); commitSettings(); });
+      document.getElementById("sel-fh-th")?.addEventListener("change", (e) => { appState.settings.fiveHourAlertThreshold = Number(e.target.value); commitSettings(); });
       document.getElementById("btn-test-alert")?.addEventListener("click", () => invoke("trigger_test_alert"));
-      document.getElementById("chk-edge")?.addEventListener("change", (e) => { s.edgeAutoHideEnabled = e.target.checked; commitSettings(); });
-      document.getElementById("chk-top")?.addEventListener("change", (e) => { s.alwaysOnTop = e.target.checked; commitSettings(); });
+      document.getElementById("chk-edge")?.addEventListener("change", (e) => { appState.settings.edgeAutoHideEnabled = e.target.checked; commitSettings(); });
+      document.getElementById("chk-top")?.addEventListener("change", (e) => { appState.settings.alwaysOnTop = e.target.checked; commitSettings(); });
       document.querySelectorAll("[data-snap]").forEach((btn) => btn.addEventListener("click", () => invoke("snap_preset", { preset: btn.dataset.snap })));
     }
 

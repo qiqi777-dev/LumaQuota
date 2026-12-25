@@ -17,8 +17,8 @@ final class FloatingQuotaController {
     private var drawerCloseTimer: Timer?
     private var alertAckTimer: Timer?
 
-    // Fixed transparent Metal canvas — accommodates Expanded Card (312) and Orb+Drawer (~296) with generous 34pt shadow margin!
-    private let canvasSize = CGSize(width: 440, height: 600)
+    // Fixed transparent Metal canvas — accommodates up to 1.25x scaled Expanded Card (~380pt) and Orb+Drawer (~350pt) with generous 34pt shadow margin!
+    private let canvasSize = CGSize(width: 500, height: 680)
     private let shadowMargin: CGFloat = 34
     private let edgeSnapThreshold: CGFloat = 16
 
@@ -62,6 +62,8 @@ final class FloatingQuotaController {
 
         switch store.visualMode {
         case .expandedCard:
+            store.isSortingExpanded = false
+            store.expandedSlotHint = nil
             if store.settings.edgeAutoHideEnabled && store.settings.dockedEdge != .none && !store.isHoveringOrb {
                 store.visualMode = .edgeSliver
             } else {
@@ -73,6 +75,7 @@ final class FloatingQuotaController {
             store.now = Date()
             store.acknowledgeAllAlerts()
             store.visualMode = .expandedCard
+            store.refreshUnpinnedIfStale()
             ensureExpandedCardFitsOnScreen()
         }
     }
@@ -428,7 +431,7 @@ final class FloatingQuotaController {
 
         let screen = Self.nearestScreen(to: shellCenter)
         let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        store.maxExpandedCardHeight = max(240, min(468, vf.height - 24))
+        syncDisplayMetrics(for: screen)
 
         let newDockedEdge: DockedScreenEdge
         let newAnchorRight: Bool
@@ -475,11 +478,33 @@ final class FloatingQuotaController {
         }
     }
 
+    private func syncDisplayMetrics(for screen: NSScreen?) {
+        guard let screen else { return }
+        let vf = screen.visibleFrame
+        let backingScale = max(1.0, screen.backingScaleFactor)
+        let maxCardH = max(240, min(540, floor(vf.height - 28)))
+        if abs(store.displayBackingScale - backingScale) > 0.01 {
+            store.displayBackingScale = backingScale
+        }
+        if abs(store.displayLogicalSize.width - vf.width) > 1 || abs(store.displayLogicalSize.height - vf.height) > 1 {
+            store.displayLogicalSize = vf.size
+        }
+        if abs(store.maxExpandedCardHeight - maxCardH) > 0.5 {
+            store.maxExpandedCardHeight = maxCardH
+        }
+        panel?.contentView?.layer?.contentsScale = backingScale
+    }
+
+    private func snapToPixel(_ value: CGFloat, scale: CGFloat) -> CGFloat {
+        let s = max(1.0, scale)
+        return (value * s).rounded() / s
+    }
+
     private func ensureInitialAnchor() {
         guard store.settings.anchorX == nil || store.settings.anchorY == nil else { return }
         guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
         let vf = screen.visibleFrame
-        store.maxExpandedCardHeight = max(240, min(468, vf.height - 24))
+        syncDisplayMetrics(for: screen)
         store.updateSettings(disableAnimation: true) { s in
             s.anchorRight = true
             s.anchorTop = true
@@ -496,7 +521,7 @@ final class FloatingQuotaController {
         let anchorPoint = NSPoint(x: ax, y: ay)
         guard let screen = Self.nearestScreen(to: anchorPoint) else { return }
         let vf = screen.visibleFrame
-        store.maxExpandedCardHeight = max(240, min(468, vf.height - 24))
+        syncDisplayMetrics(for: screen)
 
         let orbSize = store.orbDiameter
         var nextX = CGFloat(ax)
@@ -533,22 +558,23 @@ final class FloatingQuotaController {
         ensureInitialAnchor()
         let ax = CGFloat(store.settings.anchorX ?? 0)
         let ay = CGFloat(store.settings.anchorY ?? 0)
+        let scale = store.displayBackingScale
         let originX: CGFloat = store.settings.anchorRight
             ? (ax - (canvasSize.width - shadowMargin))
             : (ax - shadowMargin)
         let originY: CGFloat = store.settings.anchorTop
             ? (ay - (canvasSize.height - shadowMargin))
             : (ay - shadowMargin)
-        return NSPoint(x: originX, y: originY)
+        return NSPoint(x: snapToPixel(originX, scale: scale), y: snapToPixel(originY, scale: scale))
     }
 
     private func applyPanelPositionFromAnchor() {
         guard let panel else { return }
         let targetFrame = NSRect(origin: anchorPanelOrigin(), size: canvasSize)
-        if abs(panel.frame.origin.x - targetFrame.origin.x) > 0.5 ||
-            abs(panel.frame.origin.y - targetFrame.origin.y) > 0.5 ||
-            abs(panel.frame.size.width - targetFrame.size.width) > 0.5 ||
-            abs(panel.frame.size.height - targetFrame.size.height) > 0.5 {
+        if abs(panel.frame.origin.x - targetFrame.origin.x) > 0.25 ||
+            abs(panel.frame.origin.y - targetFrame.origin.y) > 0.25 ||
+            abs(panel.frame.size.width - targetFrame.size.width) > 0.25 ||
+            abs(panel.frame.size.height - targetFrame.size.height) > 0.25 {
             panel.setFrame(targetFrame, display: true)
         }
     }
@@ -559,7 +585,8 @@ final class FloatingQuotaController {
         guard let panel else { return }
         let baseOrigin = anchorPanelOrigin()
         let rawH = overrideCardHeight ?? store.expandedCardSize.height
-        let cardSize = CGSize(width: 312, height: max(116, min(store.maxExpandedCardHeight, rawH)))
+        let cardW = store.expandedCardWidth
+        let cardSize = CGSize(width: cardW, height: max(116, min(store.maxExpandedCardHeight, rawH)))
         let offsetX = store.edgePeekOffsetX
 
         let innerMinX = baseOrigin.x + shadowMargin
@@ -585,11 +612,14 @@ final class FloatingQuotaController {
         if cardMinY < safe.minY { dy = safe.minY - cardMinY }
         else if cardMaxY > safe.maxY { dy = safe.maxY - cardMaxY }
 
-        guard abs(dx) > 0.5 || abs(dy) > 0.5 else { return }
-        let targetOrigin = NSPoint(x: baseOrigin.x + dx, y: baseOrigin.y + dy)
+        let scale = max(1.0, screen.backingScaleFactor)
+        let targetOrigin = NSPoint(
+            x: snapToPixel(baseOrigin.x + dx, scale: scale),
+            y: snapToPixel(baseOrigin.y + dy, scale: scale)
+        )
         let targetFrame = NSRect(origin: targetOrigin, size: canvasSize)
-        if abs(panel.frame.origin.x - targetFrame.origin.x) > 0.5 ||
-            abs(panel.frame.origin.y - targetFrame.origin.y) > 0.5 {
+        if abs(panel.frame.origin.x - targetFrame.origin.x) > 0.25 ||
+            abs(panel.frame.origin.y - targetFrame.origin.y) > 0.25 {
             panel.setFrame(targetFrame, display: true)
         }
     }
@@ -602,7 +632,7 @@ final class FloatingQuotaController {
             let d = store.orbDiameter
             return CGSize(width: d, height: d)
         case .expandedCard:
-            return CGSize(width: 312, height: max(116, min(store.maxExpandedCardHeight, store.expandedCardSize.height)))
+            return CGSize(width: store.expandedCardWidth, height: max(116, min(store.maxExpandedCardHeight, store.expandedCardSize.height)))
         }
     }
 

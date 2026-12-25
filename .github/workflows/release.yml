@@ -17,7 +17,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Run automated regression suite (36 tests)
+      - name: Run automated regression suite (55 tests)
         run: |
           SDK="$(xcrun --show-sdk-path)"
           HOST_ARCH="$(uname -m)"

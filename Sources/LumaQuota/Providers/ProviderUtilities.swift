@@ -1,4 +1,5 @@
 import CFNetwork
+import CryptoKit
 import Darwin
 import Foundation
 import Security
@@ -429,6 +430,30 @@ enum ProviderUtilities {
         return nil
     }
 
+    static func sha256HexPrefix(_ input: String, length: Int = 8) -> String {
+        let digest = SHA256.hash(data: Data(input.utf8))
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return String(hex.prefix(max(0, length)))
+    }
+
+    /// Decodes an unverified JWT payload segment (Base64URL) to extract non-security display metadata such as account email.
+    static func decodeJWTPayload(_ jwt: String) -> [String: Any]? {
+        let parts = jwt.split(separator: ".")
+        guard parts.count >= 2 else { return nil }
+        var base64 = String(parts[1])
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let remainder = base64.count % 4
+        if remainder > 0 {
+            base64 += String(repeating: "=", count: 4 - remainder)
+        }
+        guard let data = Data(base64Encoded: base64),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        return json
+    }
+
     static func makeSnapshot(
         config: ProviderConfig,
         status: ProviderStatus,
@@ -441,7 +466,8 @@ enum ProviderUtilities {
         isRateLimited: Bool = false,
         isStale: Bool = false
     ) -> ProviderQuotaSnapshot {
-        ProviderQuotaSnapshot(
+        let trimmedAlias = config.accountAlias.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ProviderQuotaSnapshot(
             id: config.id,
             kind: config.kind,
             name: config.name,
@@ -453,7 +479,8 @@ enum ProviderUtilities {
             weekly: weekly,
             extraNote: extraNote,
             planName: planName,
-            accountLabel: accountLabel,
+            accountLabel: accountLabel ?? (config.accountID.contains("@") ? config.accountID : nil),
+            accountAlias: trimmedAlias.isEmpty ? nil : trimmedAlias,
             fetchedAt: Date(),
             rawDebug: rawDebug,
             isRateLimited: isRateLimited,

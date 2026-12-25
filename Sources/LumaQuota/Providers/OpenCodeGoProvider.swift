@@ -2,10 +2,13 @@ import Foundation
 
 struct OpenCodeGoProvider: QuotaProvider {
     func fetch(config: ProviderConfig, forceRefresh: Bool = false) async -> ProviderQuotaSnapshot {
-        guard let apiKey = resolveAPIKey(manualToken: config.manualToken) else {
+        guard let apiKey = Self.resolveAPIKey(config: config) else {
+            let hint = config.usesIsolatedConfigDir
+                ? "该独立目录未检测到 OpenCode Go 凭证，可填入 API Key 或执行登录"
+                : "未配置 OpenCode Go API Key（oc_sk_...），可在设置中填写"
             return ProviderUtilities.makeSnapshot(
                 config: config,
-                status: .notConfigured("未配置 OpenCode Go API Key（oc_sk_...），可在设置中填写")
+                status: .notConfigured(hint)
             )
         }
 
@@ -102,9 +105,27 @@ struct OpenCodeGoProvider: QuotaProvider {
         )
     }
 
-    private func resolveAPIKey(manualToken: String) -> String? {
-        let manual = ProviderUtilities.cleanManualToken(manualToken)
+    static func resolveAPIKey(config: ProviderConfig) -> String? {
+        let manual = ProviderUtilities.cleanManualToken(config.manualToken)
         if !manual.isEmpty { return manual }
+
+        if config.usesIsolatedConfigDir {
+            let dir = config.normalizedConfigDir
+            let isolatedCandidates = [
+                "\(dir)/opencode/auth.json",
+                "\(dir)/auth.json",
+                "\(dir)/opencode.json"
+            ]
+            for path in isolatedCandidates {
+                guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                if let key = Self.findOpenCodeKey(in: json, insideOpenCodeScope: false) {
+                    return key
+                }
+            }
+            // Isolated account MUST NOT fall back to global env/default auth.json!
+            return nil
+        }
 
         if let envKey = ProcessInfo.processInfo.environment["OPENCODE_API_KEY"], !envKey.isEmpty {
             return envKey

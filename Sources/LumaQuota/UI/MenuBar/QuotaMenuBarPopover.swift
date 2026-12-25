@@ -161,30 +161,42 @@ struct QuotaMenuBarPopoverView: View {
     private func providerRows(_ cards: [ProviderQuotaSnapshot]) -> some View {
         VStack(spacing: 7) {
             ForEach(cards) { snap in
+                let palette = store.resolvedPalette(for: snap)
+                let ringIdx = store.activeRingIndex(for: snap.id)
+                let isMonitoredAlert = ringIdx != nil && store.isBelowUserThreshold(snap)
+                let ord = store.sameKindOrdinal(for: snap, in: cards)
+
                 HStack(spacing: 10) {
-                    MiniDualQuotaRingView(snapshot: snap, size: 32, lineWidth: 3.8)
+                    MiniDualQuotaRingView(snapshot: snap, palette: palette, badgeNumber: ord, size: 32, lineWidth: 3.8)
 
                     VStack(alignment: .leading, spacing: 2.5) {
                         HStack(spacing: 5) {
-                            Text(snap.name)
+                            Text(snap.displayName)
                                 .font(.system(size: 12, weight: .semibold, design: .rounded))
                                 .lineLimit(1)
                             if let plan = snap.planName, !plan.isEmpty {
                                 Text(plan)
                                     .font(.system(size: 8.5, weight: .semibold))
-                                    .foregroundStyle(snap.themeColor.primaryColor)
+                                    .foregroundStyle(palette.primaryColor)
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 1)
-                                    .background(Capsule().fill(snap.themeColor.primaryColor.opacity(0.14)))
+                                    .background(Capsule().fill(palette.primaryColor.opacity(0.14)))
                                     .lineLimit(1)
                             }
-                            if store.isBelowUserThreshold(snap) {
+                            if isMonitoredAlert {
                                 Text("低额度")
                                     .font(.system(size: 8.5, weight: .bold))
                                     .foregroundStyle(Color(red: 1.0, green: 0.36, blue: 0.42))
                                     .padding(.horizontal, 4.5)
                                     .padding(.vertical, 1)
                                     .background(Capsule().fill(Color(red: 1.0, green: 0.28, blue: 0.36).opacity(0.15)))
+                            } else if let ringIdx {
+                                Text("环\(ringIdx + 1)")
+                                    .font(.system(size: 8.5, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 4.5)
+                                    .padding(.vertical, 1)
+                                    .background(Capsule().fill(Color.primary.opacity(0.07)))
                             }
                         }
 

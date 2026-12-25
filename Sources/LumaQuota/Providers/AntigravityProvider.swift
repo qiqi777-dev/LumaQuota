@@ -59,7 +59,7 @@ struct AntigravityProvider: QuotaProvider {
         let dataObj = (command?["data"] as? [String: Any]) ?? root
 
         let planName = extractString(in: [dataObj, command ?? [:], root], keys: ["plan", "plan_name", "planName", "tier", "tier_name"])
-        let account = extractString(in: [dataObj, command ?? [:], root], keys: ["email", "user_email", "account_email", "account"])
+        let account = extractString(in: [dataObj, command ?? [:], root], keys: ["email", "user_email", "account_email", "account", "user"])
         let creditsNote = extractCredits(in: [dataObj, command ?? [:], root])
 
         let groups = (dataObj["groups"] as? [[String: Any]]) ?? []

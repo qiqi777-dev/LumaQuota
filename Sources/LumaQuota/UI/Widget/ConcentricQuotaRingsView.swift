@@ -14,37 +14,38 @@ struct ConcentricQuotaRingsView: View {
 
     private var metrics: [RingTrackMetric] {
         let count = max(1, snapshots.count)
+        let scale = store.effectiveUIScale
         let lineWidth: CGFloat
         let gap: CGFloat
         let outerInset: CGFloat
 
-        // Tight Apple Watch jewel proportions: small clean center hole for 2..5 rings!
+        // Tight Apple Watch jewel proportions scaled cleanly with resolution: small clean center hole for 2..4 rings!
         switch count {
         case 1:
-            lineWidth = 6.2
+            lineWidth = 6.2 * scale
             gap = 0
-            outerInset = 8.0
+            outerInset = 8.0 * scale
         case 2:
-            lineWidth = 6.4
-            gap = 3.2
-            outerInset = 7.5
+            lineWidth = 6.4 * scale
+            gap = 3.2 * scale
+            outerInset = 7.5 * scale
         case 3:
-            lineWidth = 6.2
-            gap = 2.8
-            outerInset = 7.5
+            lineWidth = 6.2 * scale
+            gap = 2.8 * scale
+            outerInset = 7.5 * scale
         case 4:
-            lineWidth = 6.0
-            gap = 2.6
-            outerInset = 7.5
+            lineWidth = 6.0 * scale
+            gap = 2.6 * scale
+            outerInset = 7.5 * scale
         default:
-            lineWidth = 5.4
-            gap = 2.4
-            outerInset = 7.0
+            lineWidth = 5.4 * scale
+            gap = 2.4 * scale
+            outerInset = 7.0 * scale
         }
 
         let outermostRadius = (diameter / 2.0) - outerInset - (lineWidth / 2.0)
         return (0..<count).map { idx in
-            let r = max(12.0, outermostRadius - CGFloat(idx) * (lineWidth + gap))
+            let r = max(12.0 * scale, outermostRadius - CGFloat(idx) * (lineWidth + gap))
             return RingTrackMetric(radius: r, lineWidth: lineWidth, gap: gap)
         }
     }
@@ -61,29 +62,32 @@ struct ConcentricQuotaRingsView: View {
         let isCenterHovered = (store.activeDrawerTarget == .centerOverview || store.orbHoverTarget == .centerOverview) && snapshots.count >= 2
 
         ZStack {
-            // Pure, Uninterrupted Concentric Dual-Layer Rings (Zero 12-o'clock symbols or clutter!)
+            // Pure, Uninterrupted Concentric Dual-Layer Rings (120Hz ProMotion springs on arc trim, radius contraction & isolated GPU breathing!)
             ForEach(Array(snapshots.enumerated()), id: \.element.id) { index, snap in
                 if index < ringMetrics.count {
                     let metric = ringMetrics[index]
+                    let palette = store.resolvedPalette(for: snap)
                     let isAnyRingFocused = activeRingID != nil
                     let isThisHovered = activeRingID == snap.id
                     let isAlertFlashing = store.isActivelyFlashing(providerID: snap.id)
                     let isBelowThreshold = store.isBelowUserThreshold(snap)
                     let baseOpacity: Double = isAnyRingFocused ? (isThisHovered ? 1.0 : 0.24) : 1.0
-                    let ringOpacity: Double = isAlertFlashing ? (store.alertPulsePhase ? 1.0 : 0.42) : baseOpacity
 
-                    SingleDualLayerRing(
-                        snapshot: snap,
-                        metric: metric,
-                        center: center,
-                        isHovered: isThisHovered,
-                        isAlertGlowing: isBelowThreshold || isAlertFlashing,
-                        alertPulsePhase: isAlertFlashing ? store.alertPulsePhase : false
-                    )
-                    .opacity(ringOpacity)
+                    PureGPUBreathingView(isActive: isAlertFlashing, minOpacity: 0.42, maxOpacity: 1.0) {
+                        SingleDualLayerRing(
+                            snapshot: snap,
+                            palette: palette,
+                            metric: metric,
+                            center: center,
+                            isHovered: isThisHovered,
+                            isAlertGlowing: isBelowThreshold || isAlertFlashing
+                        )
+                    }
+                    .opacity(isAlertFlashing ? 1.0 : baseOpacity)
                     .scaleEffect(isThisHovered ? 1.022 : 1.0)
                     .animation(.spring(response: 0.24, dampingFraction: 0.78), value: activeRingID)
-                    .animation(.easeInOut(duration: 0.68), value: store.alertPulsePhase)
+                    .animation(.spring(response: 0.36, dampingFraction: 0.82), value: metric.radius)
+                    .animation(.spring(response: 0.36, dampingFraction: 0.82), value: diameter)
                 }
             }
 
@@ -158,20 +162,23 @@ struct ConcentricQuotaRingsView: View {
 
     @ViewBuilder
     private func singleRingCenterReadout(_ only: ProviderQuotaSnapshot) -> some View {
+        let palette = store.resolvedPalette(for: only)
         let alertFlags = store.alertState(for: only)
         let isFlashing = store.isActivelyFlashing(providerID: only.id)
         let alertRed = Color(red: 1.0, green: 0.36, blue: 0.42)
+        let brandTag = store.compactRingCode(for: only, in: snapshots)
 
         VStack(spacing: 0.5) {
-            Text(only.shortCode)
-                .font(.system(size: 8.0, weight: .bold, design: .rounded))
-                .tracking(0.4)
-                .foregroundStyle(only.themeColor.primaryColor.opacity(0.95))
+            Text(brandTag)
+                .font(.system(size: store.scaledFontSize(8.8, minLowDPI: 9.5), weight: .bold, design: .rounded))
+                .tracking(0.35)
+                .foregroundStyle(palette.primaryColor.opacity(0.98))
                 .lineLimit(1)
+                .minimumScaleFactor(0.76)
 
             if only.status.isReady {
                 Text("\(Int(only.headlinePercent.rounded()))%")
-                    .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                    .font(.system(size: store.scaledFontSize(15.0, minLowDPI: 15.5), weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle((alertFlags.fiveHourLow || (isFlashing && !alertFlags.weeklyLow)) ? alertRed : .white)
                     .contentTransition(.numericText())
@@ -180,19 +187,20 @@ struct ConcentricQuotaRingsView: View {
 
                 if let wk = only.weekly, only.fiveHour != nil {
                     Text("周\(wk.percentText)")
-                        .font(.system(size: 8.0, weight: .semibold, design: .rounded))
+                        .font(.system(size: store.scaledFontSize(8.8, minLowDPI: 9.5), weight: .semibold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundStyle(alertFlags.weeklyLow ? alertRed : only.themeColor.weeklyTintColor.opacity(0.92))
+                        .foregroundStyle(alertFlags.weeklyLow ? alertRed : palette.weeklyTintColor.opacity(0.96))
                         .lineLimit(1)
+                        .minimumScaleFactor(0.78)
                 } else if let fh = only.fiveHour {
                     Text(fh.label)
-                        .font(.system(size: 8.0, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.62))
+                        .font(.system(size: store.scaledFontSize(8.8, minLowDPI: 9.5), weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.74))
                 }
             } else {
                 Text(shortStatusLabel(only.status))
-                    .font(.system(size: 8.5, weight: .medium, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.68))
+                    .font(.system(size: store.scaledFontSize(9.2, minLowDPI: 10.0), weight: .medium, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.78))
             }
         }
     }
@@ -210,11 +218,12 @@ struct ConcentricQuotaRingsView: View {
                     .foregroundStyle(.white.opacity(0.85))
                     .transition(.opacity.combined(with: .scale(scale: 0.78)))
             } else if hasLowAlert {
-                Circle()
-                    .fill(Color(red: 1.0, green: 0.30, blue: 0.38).opacity(store.hasUnacknowledgedAlert ? (store.alertPulsePhase ? 1.0 : 0.35) : 0.85))
-                    .frame(width: store.hasUnacknowledgedAlert && store.alertPulsePhase ? 6.5 : 5.0, height: store.hasUnacknowledgedAlert && store.alertPulsePhase ? 6.5 : 5.0)
-                    .shadow(color: Color(red: 1.0, green: 0.25, blue: 0.35).opacity(0.85), radius: store.alertPulsePhase ? 5 : 2.5)
-                    .animation(.easeInOut(duration: 0.68), value: store.alertPulsePhase)
+                PureGPUBreathingView(isActive: store.hasUnacknowledgedAlert, minOpacity: 0.32, maxOpacity: 1.0) {
+                    Circle()
+                        .fill(Color(red: 1.0, green: 0.30, blue: 0.38))
+                        .frame(width: store.hasUnacknowledgedAlert ? 6.2 : 5.0, height: store.hasUnacknowledgedAlert ? 6.2 : 5.0)
+                        .shadow(color: Color(red: 1.0, green: 0.25, blue: 0.35).opacity(0.88), radius: store.hasUnacknowledgedAlert ? 4.8 : 2.5)
+                }
             } else {
                 // Pure minimal dark-glass center glint
                 Circle()
@@ -238,11 +247,11 @@ struct ConcentricQuotaRingsView: View {
 
 private struct SingleDualLayerRing: View {
     let snapshot: ProviderQuotaSnapshot
+    let palette: RingColorPalette
     let metric: RingTrackMetric
     let center: CGPoint
     let isHovered: Bool
     let isAlertGlowing: Bool
-    let alertPulsePhase: Bool
 
     var body: some View {
         let ringDiameter = metric.radius * 2.0
@@ -275,7 +284,7 @@ private struct SingleDualLayerRing: View {
                     .trim(from: 0, to: weeklyFraction)
                     .stroke(
                         AngularGradient(
-                            gradient: Gradient(colors: snapshot.themeColor.gradientColors.map { $0.opacity(isHovered ? 0.44 : 0.34) } + [snapshot.themeColor.primaryColor.opacity(isHovered ? 0.44 : 0.34)]),
+                            gradient: Gradient(colors: palette.gradientColors.map { $0.opacity(isHovered ? 0.44 : 0.34) } + [palette.primaryColor.opacity(isHovered ? 0.44 : 0.34)]),
                             center: .center,
                             startAngle: .degrees(0),
                             endAngle: .degrees(360)
@@ -284,7 +293,7 @@ private struct SingleDualLayerRing: View {
                     )
                     .rotationEffect(.degrees(-90))
                     .frame(width: ringDiameter, height: ringDiameter)
-                    .animation(.easeOut(duration: 0.48), value: weeklyFraction)
+                    .animation(.spring(response: 0.48, dampingFraction: 0.86), value: weeklyFraction)
             }
 
             // 3. 5-Hour Layer (100% solid luminous gradient with ethereal glow)
@@ -293,7 +302,7 @@ private struct SingleDualLayerRing: View {
                     .trim(from: 0, to: primaryArcFraction)
                     .stroke(
                         AngularGradient(
-                            gradient: Gradient(colors: snapshot.themeColor.gradientColors + [snapshot.themeColor.gradientColors[0]]),
+                            gradient: Gradient(colors: palette.gradientColors + [palette.gradientColors[0]]),
                             center: .center,
                             startAngle: .degrees(0),
                             endAngle: .degrees(360)
@@ -304,11 +313,53 @@ private struct SingleDualLayerRing: View {
                     .frame(width: ringDiameter, height: ringDiameter)
                     .shadow(
                         color: isAlertGlowing
-                            ? Color(red: 1.00, green: 0.26, blue: 0.36).opacity(alertPulsePhase ? 0.92 : 0.48)
-                            : snapshot.themeColor.primaryColor.opacity(isHovered ? 0.64 : 0.44),
-                        radius: isAlertGlowing ? (alertPulsePhase ? 7.5 : 3.5) : (isHovered ? 5.5 : 3.8)
+                            ? Color(red: 1.00, green: 0.26, blue: 0.36).opacity(0.85)
+                            : palette.primaryColor.opacity(isHovered ? 0.64 : 0.44),
+                        radius: isAlertGlowing ? 6.5 : (isHovered ? 5.5 : 3.8)
                     )
-                    .animation(.easeOut(duration: 0.48), value: primaryArcFraction)
+                    .animation(.spring(response: 0.48, dampingFraction: 0.86), value: primaryArcFraction)
+
+                // 3b. Subtle Sibling Account Texture Sheen (ONLY for same-platform 2nd/3rd/4th accounts — preserves uninterrupted 6pt jewel arc!)
+                if palette.styleVariant >= 1 {
+                    let sheenOpacity: Double = {
+                        switch palette.styleVariant {
+                        case 1: return palette.isLightTrack ? 0.34 : 0.30
+                        case 2: return palette.isLightTrack ? 0.24 : 0.22
+                        default: return palette.isLightTrack ? 0.38 : 0.34
+                        }
+                    }()
+                    let sheenColor: Color = palette.isLightTrack
+                        ? Color(red: 0.16, green: 0.24, blue: 0.38).opacity(sheenOpacity)
+                        : Color.white.opacity(sheenOpacity)
+
+                    Circle()
+                        .trim(from: 0, to: primaryArcFraction)
+                        .stroke(
+                            sheenColor,
+                            style: StrokeStyle(
+                                lineWidth: palette.styleVariant == 3 ? 1.15 : 0.95,
+                                lineCap: .round
+                            )
+                        )
+                        .rotationEffect(.degrees(-90))
+                        .frame(width: ringDiameter, height: ringDiameter)
+                        .animation(.spring(response: 0.48, dampingFraction: 0.86), value: primaryArcFraction)
+                }
+
+                // 3c. Delicate leading-edge jewel glint for 3rd/4th sibling rings on same platform
+                if palette.styleVariant >= 2 && primaryArcFraction > 0.04 && primaryArcFraction < 0.985 {
+                    let tipAngleRad = (primaryArcFraction * 360.0 - 90.0) * .pi / 180.0
+                    let tipX = cos(tipAngleRad) * metric.radius
+                    let tipY = sin(tipAngleRad) * metric.radius
+                    let tipSize = max(2.0, metric.lineWidth * 0.34)
+
+                    Circle()
+                        .fill(palette.isLightTrack ? Color(red: 0.15, green: 0.22, blue: 0.34).opacity(0.85) : Color.white.opacity(0.92))
+                        .frame(width: tipSize, height: tipSize)
+                        .shadow(color: palette.primaryColor.opacity(0.8), radius: 1.5)
+                        .offset(x: tipX, y: tipY)
+                        .animation(.spring(response: 0.48, dampingFraction: 0.86), value: primaryArcFraction)
+                }
             }
 
             // 4. Delicate Inner Pearl Pip ONLY when weekly <= 5h (strictly inside track)
@@ -319,11 +370,11 @@ private struct SingleDualLayerRing: View {
                 let pipSize = max(2.4, metric.lineWidth * 0.45)
 
                 Circle()
-                    .fill(snapshot.themeColor == .pearlWhite ? Color(red: 0.14, green: 0.18, blue: 0.25) : Color.white.opacity(0.94))
+                    .fill(palette.isLightTrack ? Color(red: 0.14, green: 0.18, blue: 0.25) : Color.white.opacity(0.94))
                     .frame(width: pipSize, height: pipSize)
                     .shadow(color: Color.black.opacity(0.42), radius: 1.0)
                     .offset(x: pipX, y: pipY)
-                    .animation(.easeOut(duration: 0.48), value: weeklyFraction)
+                    .animation(.spring(response: 0.48, dampingFraction: 0.86), value: weeklyFraction)
             }
         }
         .position(center)
@@ -333,10 +384,13 @@ private struct SingleDualLayerRing: View {
 /// Compact mini dual-layer ring used inside Expanded Card rows & Menu Bar popover.
 struct MiniDualQuotaRingView: View {
     let snapshot: ProviderQuotaSnapshot
+    var palette: RingColorPalette? = nil
+    var badgeNumber: Int? = nil
     var size: CGFloat = 34
     var lineWidth: CGFloat = 4.0
 
     var body: some View {
+        let resolved = palette ?? snapshot.themeColor.variantPalette(variantIndex: 0)
         let primaryFraction: Double = {
             guard snapshot.status.isReady else { return 0 }
             return snapshot.fiveHour?.clampedFraction ?? snapshot.weekly?.clampedFraction ?? 0
@@ -359,10 +413,11 @@ struct MiniDualQuotaRingView: View {
                 Circle()
                     .trim(from: 0, to: weeklyFraction)
                     .stroke(
-                        snapshot.themeColor.primaryColor.opacity(0.36),
+                        resolved.primaryColor.opacity(0.36),
                         style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
                     )
                     .rotationEffect(.degrees(-90))
+                    .animation(.spring(response: 0.46, dampingFraction: 0.86), value: weeklyFraction)
             }
 
             if primaryFraction > 0.01 {
@@ -370,27 +425,53 @@ struct MiniDualQuotaRingView: View {
                     .trim(from: 0, to: primaryFraction)
                     .stroke(
                         AngularGradient(
-                            gradient: Gradient(colors: snapshot.themeColor.gradientColors + [snapshot.themeColor.gradientColors[0]]),
+                            gradient: Gradient(colors: resolved.gradientColors + [resolved.gradientColors[0]]),
                             center: .center
                         ),
                         style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
                     )
                     .rotationEffect(.degrees(-90))
-                    .shadow(color: snapshot.themeColor.primaryColor.opacity(0.45), radius: 3.0)
+                    .shadow(color: resolved.primaryColor.opacity(0.45), radius: 3.0)
+                    .animation(.spring(response: 0.46, dampingFraction: 0.86), value: primaryFraction)
+
+                if resolved.styleVariant >= 1 {
+                    Circle()
+                        .trim(from: 0, to: primaryFraction)
+                        .stroke(
+                            resolved.isLightTrack ? Color(red: 0.16, green: 0.24, blue: 0.38).opacity(0.28) : Color.white.opacity(0.28),
+                            style: StrokeStyle(lineWidth: 0.8, lineCap: .round)
+                        )
+                        .rotationEffect(.degrees(-90))
+                        .animation(.spring(response: 0.46, dampingFraction: 0.86), value: primaryFraction)
+                }
             }
 
             if hasSeparateWeekly && weeklyFraction > 0.03 && weeklyFraction <= primaryFraction {
                 let r = (size - lineWidth) / 2.0
                 let rad = (weeklyFraction * 360.0 - 90.0) * .pi / 180.0
                 Circle()
-                    .fill(snapshot.themeColor == .pearlWhite ? Color(red: 0.14, green: 0.18, blue: 0.25) : Color.white)
+                    .fill(resolved.isLightTrack ? Color(red: 0.14, green: 0.18, blue: 0.25) : Color.white)
                     .frame(width: 2.2, height: 2.2)
                     .offset(x: cos(rad) * r, y: sin(rad) * r)
             }
 
             Text(snapshot.glyph)
                 .font(.system(size: size * 0.35, weight: .bold, design: .rounded))
-                .foregroundStyle(snapshot.themeColor.primaryColor)
+                .foregroundStyle(resolved.primaryColor)
+
+            if let badgeNumber {
+                Text("\(badgeNumber)")
+                    .font(.system(size: 7.5, weight: .heavy, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .frame(width: 12.5, height: 12.5)
+                    .background(
+                        Circle()
+                            .fill(Color(red: 0.09, green: 0.11, blue: 0.16))
+                            .overlay(Circle().stroke(resolved.primaryColor.opacity(0.85), lineWidth: 1.0))
+                    )
+                    .offset(x: size * 0.36, y: size * 0.36)
+            }
         }
         .frame(width: size, height: size)
     }

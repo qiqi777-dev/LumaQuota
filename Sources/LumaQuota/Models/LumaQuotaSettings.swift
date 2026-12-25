@@ -12,6 +12,24 @@ enum WidgetVisualMode: Equatable {
     case expandedCard
 }
 
+enum UIScaleMode: String, Codable, CaseIterable, Identifiable, Equatable, Sendable {
+    case auto = "自动适配"
+    case standard = "标准 100%"
+    case comfortable = "舒适 112%"
+    case large = "大字 125%"
+
+    var id: String { rawValue }
+
+    var fixedScale: CGFloat? {
+        switch self {
+        case .auto: return nil
+        case .standard: return 1.0
+        case .comfortable: return 1.12
+        case .large: return 1.25
+        }
+    }
+}
+
 struct LumaQuotaSettings: Codable, Equatable {
     var providers: [ProviderConfig] = ProviderConfig.defaultProviders
     /// Visual cap on simultaneous concentric rings (default 4, range 1...4). Extra enabled providers appear in Expanded Card.
@@ -25,6 +43,8 @@ struct LumaQuotaSettings: Codable, Equatable {
     /// Show concise lowest/primary summary right next to the menu bar icon.
     var showMenuBarSummary: Bool = true
     var launchAtLogin: Bool = false
+    /// Adaptive multi-resolution scale mode to ensure crisp legible fonts across 1x/Retina/4K/5K/small screens.
+    var uiScaleMode: UIScaleMode = .auto
 
     // Quota Low-Remaining Alert Settings
     var quotaAlertEnabled: Bool = true
@@ -44,7 +64,7 @@ struct LumaQuotaSettings: Codable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case providers, maxConcentricRings, edgeAutoHideEnabled, hideUnconfiguredRings
-        case alwaysOnTop, showMenuBarSummary, launchAtLogin
+        case alwaysOnTop, showMenuBarSummary, launchAtLogin, uiScaleMode
         case quotaAlertEnabled, weeklyAlertThreshold, fiveHourAlertThreshold
         case anchorX, anchorY, anchorRight, anchorTop, dockedEdge
     }
@@ -60,6 +80,7 @@ struct LumaQuotaSettings: Codable, Equatable {
         self.alwaysOnTop = try c.decodeIfPresent(Bool.self, forKey: .alwaysOnTop) ?? d.alwaysOnTop
         self.showMenuBarSummary = try c.decodeIfPresent(Bool.self, forKey: .showMenuBarSummary) ?? d.showMenuBarSummary
         self.launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? d.launchAtLogin
+        self.uiScaleMode = try c.decodeIfPresent(UIScaleMode.self, forKey: .uiScaleMode) ?? d.uiScaleMode
         self.quotaAlertEnabled = try c.decodeIfPresent(Bool.self, forKey: .quotaAlertEnabled) ?? d.quotaAlertEnabled
         self.weeklyAlertThreshold = try c.decodeIfPresent(Int.self, forKey: .weeklyAlertThreshold) ?? d.weeklyAlertThreshold
         self.fiveHourAlertThreshold = try c.decodeIfPresent(Int.self, forKey: .fiveHourAlertThreshold) ?? d.fiveHourAlertThreshold

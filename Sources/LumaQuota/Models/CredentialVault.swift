@@ -82,3 +82,92 @@ enum CredentialVault {
         }
     }
 }
+
+/// Lightweight persistence for non-secret last-known quota snapshots (used e.g. to preserve switched-away Antigravity accounts across restarts).
+struct CachedQuotaRecord: Codable, Equatable, Sendable {
+    struct CachedWindow: Codable, Equatable, Sendable {
+        let label: String
+        let remainingPercent: Double
+        let resetDate: Date?
+        let resetText: String?
+    }
+
+    let fiveHour: CachedWindow?
+    let weekly: CachedWindow?
+    let extraNote: String?
+    let planName: String?
+    let accountLabel: String?
+    let fetchedAt: Date
+
+    init(snapshot: ProviderQuotaSnapshot) {
+        self.fiveHour = snapshot.fiveHour.map {
+            CachedWindow(label: $0.label, remainingPercent: $0.remainingPercent, resetDate: $0.resetDate, resetText: $0.resetText)
+        }
+        self.weekly = snapshot.weekly.map {
+            CachedWindow(label: $0.label, remainingPercent: $0.remainingPercent, resetDate: $0.resetDate, resetText: $0.resetText)
+        }
+        self.extraNote = snapshot.extraNote
+        self.planName = snapshot.planName
+        self.accountLabel = snapshot.accountLabel
+        self.fetchedAt = snapshot.fetchedAt
+    }
+
+    func toSnapshot(config: ProviderConfig, staleNote: String) -> ProviderQuotaSnapshot {
+        let fh = fiveHour.map {
+            QuotaWindowData(label: $0.label, remainingPercent: $0.remainingPercent, resetDate: $0.resetDate, resetText: $0.resetText)
+        }
+        let wk = weekly.map {
+            QuotaWindowData(label: $0.label, remainingPercent: $0.remainingPercent, resetDate: $0.resetDate, resetText: $0.resetText)
+        }
+        let trimmedAlias = config.accountAlias.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ProviderQuotaSnapshot(
+            id: config.id,
+            kind: config.kind,
+            name: config.name,
+            shortCode: config.shortCode,
+            glyph: config.glyph,
+            themeColor: config.themeColor,
+            status: .ready,
+            fiveHour: fh,
+            weekly: wk,
+            extraNote: staleNote,
+            planName: planName,
+            accountLabel: accountLabel ?? (config.accountID.isEmpty ? nil : config.accountID),
+            accountAlias: trimmedAlias.isEmpty ? nil : trimmedAlias,
+            fetchedAt: fetchedAt,
+            rawDebug: nil,
+            isRateLimited: false,
+            isStale: true
+        )
+    }
+}
+
+enum SnapshotCacheVault {
+    private static var cacheURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+        return base.appendingPathComponent("LumaQuota/cached_snapshots.json")
+    }
+
+    static func loadAll() -> [String: CachedQuotaRecord] {
+        guard let data = try? Data(contentsOf: cacheURL),
+              let dict = try? JSONDecoder().decode([String: CachedQuotaRecord].self, from: data) else {
+            return [:]
+        }
+        return dict
+    }
+
+    static func saveAll(_ records: [String: CachedQuotaRecord]) {
+        let dir = cacheURL.deletingLastPathComponent()
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        if records.isEmpty {
+            try? FileManager.default.removeItem(at: cacheURL)
+            return
+        }
+        if let data = try? JSONEncoder().encode(records) {
+            try? data.write(to: cacheURL, options: .atomic)
+        }
+    }
+}
