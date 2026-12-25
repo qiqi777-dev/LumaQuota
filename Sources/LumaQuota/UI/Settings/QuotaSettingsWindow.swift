@@ -271,354 +271,27 @@ private struct QuotaSettingsRootView: View {
     private func providerEditorCard(cfg: ProviderConfig, index: Int, total: Int) -> some View {
         let isExpanded = expandedProviderIDBox.value == cfg.id
         let snap = store.snapshotsByID[cfg.id]
-        let ringIdx = store.activeRingIndex(for: cfg.id)
-        let isOnRing = ringIdx != nil
+        let isOnRing = store.activeRingIndex(for: cfg.id) != nil
         let ringBadge = ringPositionLabel(for: cfg)
         let palette = snap.map { store.resolvedPalette(for: $0) } ?? cfg.themeColor.variantPalette(variantIndex: 0)
         let sameKindCount = store.settings.providers.filter { $0.kind == cfg.kind }.count
-        let currentDraftToken = draftTokensBox.value[cfg.id] ?? cfg.manualToken
-        let currentDraftCmd = draftCommandsBox.value[cfg.id] ?? cfg.customCommand
-        let currentDraftDir = draftConfigDirsBox.value[cfg.id] ?? cfg.configDir
-        let currentDraftAccID = draftAccountIDsBox.value[cfg.id] ?? cfg.accountID
-        let hasUnsavedDraft =
-            (currentDraftToken != cfg.manualToken) ||
-            (currentDraftCmd != cfg.customCommand) ||
-            (ProviderConfig.normalizeDirectoryPath(currentDraftDir) != cfg.normalizedConfigDir) ||
-            (currentDraftAccID.trimmingCharacters(in: .whitespacesAndNewlines) != cfg.accountID)
 
         return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                ZStack {
-                    Circle()
-                        .fill(palette.primaryColor.opacity(0.18))
-                        .frame(width: 30, height: 30)
-                        .overlay(Circle().stroke(palette.primaryColor, lineWidth: 1.5))
-                    Text(cfg.glyph)
-                        .font(.system(size: 13, weight: .bold, design: .rounded))
-                        .foregroundStyle(palette.primaryColor)
-                }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(cfg.displayTitle)
-                            .font(.system(size: 13, weight: .semibold))
-                            .lineLimit(1)
-                        Text(ringBadge)
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(isOnRing ? palette.primaryColor : .secondary)
-                            .padding(.horizontal, 5.5)
-                            .padding(.vertical, 1)
-                            .background(
-                                Capsule().fill(isOnRing ? palette.primaryColor.opacity(0.14) : Color.primary.opacity(0.07))
-                            )
-                    }
-                    Text(statusSummary(snap, cfg: cfg))
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(statusColor(snap))
-                        .lineLimit(1)
-                }
-
-                Spacer()
-
-                if cfg.isEnabled {
-                    Button {
-                        switch store.toggleRingPin(id: cfg.id) {
-                        case .limitReached(let cap):
-                            loginNoticeBox.value = "当前已展示 \(cap) 个圆环，请先取消上方某个已展示的环，再点击「上环」补充。"
-                        case .hiddenUnconfigured:
-                            loginNoticeBox.value = "该账号尚未登录（已受「自动隐藏未登录空环」隐藏），请先完成登录或在外观设置中关闭自动隐藏。"
-                        case .pinned, .unpinned:
-                            break
-                        }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: isOnRing ? "circle.inset.filled" : "circle.dashed")
-                                .font(.system(size: 9.5, weight: .semibold))
-                            Text(isOnRing ? "取消环" : "上环")
-                                .font(.system(size: 10, weight: .semibold))
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                    .tint(isOnRing ? palette.primaryColor : .secondary)
-                }
-
-                HStack(spacing: 3) {
-                    Button { store.moveProvider(id: cfg.id, direction: -1) } label: {
-                        Image(systemName: "chevron.up")
-                            .font(.system(size: 10, weight: .bold))
-                            .frame(width: 22, height: 22)
-                    }
-                    .disabled(index == 0)
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-
-                    Button { store.moveProvider(id: cfg.id, direction: 1) } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 10, weight: .bold))
-                            .frame(width: 22, height: 22)
-                    }
-                    .disabled(index == total - 1)
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                }
-
-                Toggle("", isOn: Binding(
-                    get: { cfg.isEnabled },
-                    set: { val in updateProvider(id: cfg.id) { $0.isEnabled = val } }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.small)
-
-                Button {
-                    expandedProviderIDBox.value = isExpanded ? nil : cfg.id
-                } label: {
-                    Image(systemName: isExpanded ? "chevron.up.circle.fill" : "slider.horizontal.3")
-                        .font(.system(size: 14))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-            }
+            providerCardHeader(
+                cfg: cfg,
+                index: index,
+                total: total,
+                isExpanded: isExpanded,
+                isOnRing: isOnRing,
+                ringBadge: ringBadge,
+                palette: palette,
+                snap: snap
+            )
 
             if isExpanded {
                 Divider()
-
-                VStack(alignment: .leading, spacing: 10) {
-                    // Account Alias & Short Code
-                    HStack(spacing: 12) {
-                        HStack(spacing: 6) {
-                            Text("账号别名")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 78, alignment: .leading)
-                            TextField("如 主力 / 团队 / 小号（可选）", text: Binding(
-                                get: { cfg.accountAlias },
-                                set: { val in updateProvider(id: cfg.id) { $0.accountAlias = String(val.prefix(16)) } }
-                            ))
-                            .textFieldStyle(.roundedBorder)
-                        }
-
-                        HStack(spacing: 6) {
-                            Text("卡片徽章")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                            TextField("✦", text: Binding(
-                                get: { cfg.glyph },
-                                set: { val in updateProvider(id: cfg.id) { $0.glyph = String(val.prefix(2)) } }
-                            ))
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 44)
-                        }
-
-                        Picker("刷新", selection: Binding(
-                            get: { cfg.refreshSeconds },
-                            set: { val in updateProvider(id: cfg.id) { $0.refreshSeconds = val } }
-                        )) {
-                            Text("30秒").tag(30)
-                            Text("1分钟").tag(60)
-                            Text("2分钟").tag(120)
-                            Text("3分钟").tag(180)
-                            Text("5分钟").tag(300)
-                        }
-                        .frame(width: 108)
-                    }
-
-                    // Color Swatches
-                    HStack(spacing: 8) {
-                        Text("品牌识别色")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 78, alignment: .leading)
-
-                        HStack(spacing: 7) {
-                            ForEach(BrandThemeColor.allCases) { color in
-                                Button {
-                                    updateProvider(id: cfg.id) { $0.themeColor = color }
-                                } label: {
-                                    Circle()
-                                        .fill(
-                                            LinearGradient(
-                                                colors: color.gradientColors,
-                                                startPoint: .topLeading,
-                                                endPoint: .bottomTrailing
-                                            )
-                                        )
-                                        .frame(width: 20, height: 20)
-                                        .overlay(
-                                            Circle().stroke(
-                                                cfg.themeColor == color ? Color.white : Color.black.opacity(0.25),
-                                                lineWidth: cfg.themeColor == color ? 2.2 : 0.8
-                                            )
-                                        )
-                                        .shadow(color: cfg.themeColor == color ? color.primaryColor.opacity(0.6) : .clear, radius: 3)
-                                }
-                                .buttonStyle(.plain)
-                                .help(color.rawValue)
-                            }
-                        }
-                        Spacer()
-                        if sameKindCount >= 2 {
-                            Text("同色多账号自动启用同色系微变奏")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    // Isolated Config Directory (Claude: CLAUDE_CONFIG_DIR, Codex: CODEX_HOME, OpenCode: XDG_DATA_HOME)
-                    if cfg.kind.supportsIsolatedConfigDir {
-                        HStack(spacing: 6) {
-                            Text("配置目录")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 78, alignment: .leading)
-
-                            TextField(configDirPlaceholder(for: cfg.kind), text: Binding(
-                                get: { draftConfigDirsBox.value[cfg.id] ?? cfg.configDir },
-                                set: { val in draftConfigDirsBox.value[cfg.id] = val }
-                            ))
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 11, design: .monospaced))
-                            .onSubmit { commitAndTest(cfg: cfg) }
-
-                            if !currentDraftDir.isEmpty {
-                                Button("用默认") {
-                                    draftConfigDirsBox.value[cfg.id] = ""
-                                    commitAndTest(cfg: cfg)
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            } else if sameKindCount >= 2 {
-                                Button("生成隔离目录") {
-                                    draftConfigDirsBox.value[cfg.id] = ProviderConfig.suggestedProfileDir(kind: cfg.kind, accountSlug: String(cfg.id.suffix(6)))
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
-                        }
-                    }
-
-                    // Manual Token / Account ID / Antigravity Bound Email / Custom Command
-                    if cfg.kind == .custom {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Shell 脚本命令（编辑完成后点右侧“保存并测试”生效，绝不在打字时执行）")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                            TextField("Command", text: Binding(
-                                get: { draftCommandsBox.value[cfg.id] ?? cfg.customCommand },
-                                set: { val in draftCommandsBox.value[cfg.id] = val }
-                            ))
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 11, design: .monospaced))
-                            .onSubmit {
-                                commitAndTest(cfg: cfg)
-                            }
-                        }
-                    } else if cfg.kind == .antigravity {
-                        HStack(spacing: 6) {
-                            Text("绑定邮箱")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 78, alignment: .leading)
-
-                            TextField("自动识别 agy 登录邮箱；多账号切号后自动保留上次缓存", text: Binding(
-                                get: { draftAccountIDsBox.value[cfg.id] ?? cfg.accountID },
-                                set: { val in draftAccountIDsBox.value[cfg.id] = val }
-                            ))
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 11))
-                            .onSubmit { commitAndTest(cfg: cfg) }
-                        }
-                    } else {
-                        HStack(spacing: 6) {
-                            Text("手动 Token")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 78, alignment: .leading)
-
-                            SecureField(tokenPlaceholder(for: cfg.kind), text: Binding(
-                                get: { draftTokensBox.value[cfg.id] ?? cfg.manualToken },
-                                set: { val in draftTokensBox.value[cfg.id] = val }
-                            ))
-                            .textFieldStyle(.roundedBorder)
-                            .onSubmit {
-                                commitAndTest(cfg: cfg)
-                            }
-
-                            Button("粘贴") {
-                                if let str = NSPasteboard.general.string(forType: .string) {
-                                    let cleaned = str.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    draftTokensBox.value[cfg.id] = cleaned
-                                    commitAndTest(cfg: cfg)
-                                }
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-
-                            if !currentDraftToken.isEmpty {
-                                Button("清空") {
-                                    draftTokensBox.value[cfg.id] = ""
-                                    commitAndTest(cfg: cfg)
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
-                        }
-
-                        if cfg.kind == .codex {
-                            HStack(spacing: 6) {
-                                Text("Account ID")
-                                    .font(.system(size: 11.5, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 78, alignment: .leading)
-                                TextField("可选 ChatGPT-Account-Id（直接粘贴整段 auth.json 时自动解析）", text: Binding(
-                                    get: { draftAccountIDsBox.value[cfg.id] ?? cfg.accountID },
-                                    set: { val in draftAccountIDsBox.value[cfg.id] = val }
-                                ))
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 11, design: .monospaced))
-                                .onSubmit { commitAndTest(cfg: cfg) }
-                            }
-                        }
-                    }
-
-                    HStack(spacing: 8) {
-                        if cfg.kind != .custom {
-                            Button(loginActionTitle(for: cfg)) {
-                                triggerProviderLogin(for: cfg)
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        }
-
-                        if store.canDeleteProvider(id: cfg.id) {
-                            Button(cfg.kind == .custom ? "删除自定义平台" : "删除此账号", role: .destructive) {
-                                draftCommandsBox.value.removeValue(forKey: cfg.id)
-                                draftTokensBox.value.removeValue(forKey: cfg.id)
-                                draftConfigDirsBox.value.removeValue(forKey: cfg.id)
-                                draftAccountIDsBox.value.removeValue(forKey: cfg.id)
-                                store.removeProvider(id: cfg.id)
-                            }
-                            .controlSize(.small)
-                        }
-
-                        Spacer()
-                        if hasUnsavedDraft {
-                            Button("保存并测试") {
-                                commitAndTest(cfg: cfg)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                        } else {
-                            Button("立即测试连接") {
-                                Task { await store.refreshProvider(id: cfg.id, force: true) }
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        }
-                    }
-                }
-                .padding(.top, 2)
+                providerCardExpandedDetails(cfg: cfg, sameKindCount: sameKindCount)
+                    .padding(.top, 2)
             }
         }
         .padding(12)
@@ -630,6 +303,366 @@ private struct QuotaSettingsRootView: View {
                         .stroke(Color.primary.opacity(0.08), lineWidth: 0.75)
                 )
         )
+    }
+
+    private func providerCardHeader(
+        cfg: ProviderConfig,
+        index: Int,
+        total: Int,
+        isExpanded: Bool,
+        isOnRing: Bool,
+        ringBadge: String,
+        palette: RingColorPalette,
+        snap: ProviderQuotaSnapshot?
+    ) -> some View {
+        let badgeFg: Color = isOnRing ? palette.primaryColor : .secondary
+        let badgeBg: Color = isOnRing ? palette.primaryColor.opacity(0.14) : Color.primary.opacity(0.07)
+        let pinTint: Color = isOnRing ? palette.primaryColor : .secondary
+
+        return HStack(spacing: 10) {
+            ZStack {
+                Circle()
+                    .fill(palette.primaryColor.opacity(0.18))
+                    .frame(width: 30, height: 30)
+                    .overlay(Circle().stroke(palette.primaryColor, lineWidth: 1.5))
+                Text(cfg.glyph)
+                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                    .foregroundStyle(palette.primaryColor)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(cfg.displayTitle)
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                    Text(ringBadge)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(badgeFg)
+                        .padding(.horizontal, 5.5)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(badgeBg))
+                }
+                Text(statusSummary(snap, cfg: cfg))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(statusColor(snap))
+                    .lineLimit(1)
+            }
+
+            Spacer()
+
+            if cfg.isEnabled {
+                Button {
+                    switch store.toggleRingPin(id: cfg.id) {
+                    case .limitReached(let cap):
+                        loginNoticeBox.value = "当前已展示 \(cap) 个圆环，请先取消上方某个已展示的环，再点击「上环」补充。"
+                    case .hiddenUnconfigured:
+                        loginNoticeBox.value = "该账号尚未登录（已受「自动隐藏未登录空环」隐藏），请先完成登录或在外观设置中关闭自动隐藏。"
+                    case .pinned, .unpinned:
+                        break
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: isOnRing ? "circle.inset.filled" : "circle.dashed")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text(isOnRing ? "取消环" : "上环")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .tint(pinTint)
+            }
+
+            HStack(spacing: 3) {
+                Button { store.moveProvider(id: cfg.id, direction: -1) } label: {
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: 10, weight: .bold))
+                        .frame(width: 22, height: 22)
+                }
+                .disabled(index == 0)
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+
+                Button { store.moveProvider(id: cfg.id, direction: 1) } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                        .frame(width: 22, height: 22)
+                }
+                .disabled(index == total - 1)
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+
+            Toggle("", isOn: Binding(
+                get: { cfg.isEnabled },
+                set: { val in updateProvider(id: cfg.id) { $0.isEnabled = val } }
+            ))
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.small)
+
+            Button {
+                expandedProviderIDBox.value = isExpanded ? nil : cfg.id
+            } label: {
+                Image(systemName: isExpanded ? "chevron.up.circle.fill" : "slider.horizontal.3")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func providerCardExpandedDetails(cfg: ProviderConfig, sameKindCount: Int) -> some View {
+        let currentDraftToken = draftTokensBox.value[cfg.id] ?? cfg.manualToken
+        let currentDraftCmd = draftCommandsBox.value[cfg.id] ?? cfg.customCommand
+        let currentDraftDir = draftConfigDirsBox.value[cfg.id] ?? cfg.configDir
+        let currentDraftAccID = draftAccountIDsBox.value[cfg.id] ?? cfg.accountID
+        let hasUnsavedDraft =
+            (currentDraftToken != cfg.manualToken) ||
+            (currentDraftCmd != cfg.customCommand) ||
+            (ProviderConfig.normalizeDirectoryPath(currentDraftDir) != cfg.normalizedConfigDir) ||
+            (currentDraftAccID.trimmingCharacters(in: .whitespacesAndNewlines) != cfg.accountID)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            providerIdentityRow(cfg: cfg)
+            providerColorRow(cfg: cfg, sameKindCount: sameKindCount)
+            if cfg.kind.supportsIsolatedConfigDir {
+                providerConfigDirRow(cfg: cfg, currentDraftDir: currentDraftDir, sameKindCount: sameKindCount)
+            }
+            providerAuthFields(cfg: cfg, currentDraftToken: currentDraftToken)
+            providerActionFooter(cfg: cfg, hasUnsavedDraft: hasUnsavedDraft)
+        }
+    }
+
+    private func providerIdentityRow(cfg: ProviderConfig) -> some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 6) {
+                Text("账号别名")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 78, alignment: .leading)
+                TextField("如 主力 / 团队 / 小号（可选）", text: Binding(
+                    get: { cfg.accountAlias },
+                    set: { val in updateProvider(id: cfg.id) { $0.accountAlias = String(val.prefix(16)) } }
+                ))
+                .textFieldStyle(.roundedBorder)
+            }
+
+            HStack(spacing: 6) {
+                Text("卡片徽章")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                TextField("✦", text: Binding(
+                    get: { cfg.glyph },
+                    set: { val in updateProvider(id: cfg.id) { $0.glyph = String(val.prefix(2)) } }
+                ))
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 44)
+            }
+
+            Picker("刷新", selection: Binding(
+                get: { cfg.refreshSeconds },
+                set: { val in updateProvider(id: cfg.id) { $0.refreshSeconds = val } }
+            )) {
+                Text("30秒").tag(30)
+                Text("1分钟").tag(60)
+                Text("2分钟").tag(120)
+                Text("3分钟").tag(180)
+                Text("5分钟").tag(300)
+            }
+            .frame(width: 108)
+        }
+    }
+
+    private func providerColorRow(cfg: ProviderConfig, sameKindCount: Int) -> some View {
+        HStack(spacing: 8) {
+            Text("品牌识别色")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 78, alignment: .leading)
+
+            HStack(spacing: 7) {
+                ForEach(BrandThemeColor.allCases) { color in
+                    let isSelected = cfg.themeColor == color
+                    let strokeCol: Color = isSelected ? .white : Color.black.opacity(0.25)
+                    let shadowCol: Color = isSelected ? color.primaryColor.opacity(0.6) : .clear
+                    Button {
+                        updateProvider(id: cfg.id) { $0.themeColor = color }
+                    } label: {
+                        Circle()
+                            .fill(
+                                LinearGradient(
+                                    colors: color.gradientColors,
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                            .frame(width: 20, height: 20)
+                            .overlay(Circle().stroke(strokeCol, lineWidth: isSelected ? 2.2 : 0.8))
+                            .shadow(color: shadowCol, radius: 3)
+                    }
+                    .buttonStyle(.plain)
+                    .help(color.rawValue)
+                }
+            }
+            Spacer()
+            if sameKindCount >= 2 {
+                Text("同色多账号自动启用同色系微变奏")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func providerConfigDirRow(cfg: ProviderConfig, currentDraftDir: String, sameKindCount: Int) -> some View {
+        HStack(spacing: 6) {
+            Text("配置目录")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 78, alignment: .leading)
+
+            TextField(configDirPlaceholder(for: cfg.kind), text: Binding(
+                get: { draftConfigDirsBox.value[cfg.id] ?? cfg.configDir },
+                set: { val in draftConfigDirsBox.value[cfg.id] = val }
+            ))
+            .textFieldStyle(.roundedBorder)
+            .font(.system(size: 11, design: .monospaced))
+            .onSubmit { commitAndTest(cfg: cfg) }
+
+            if !currentDraftDir.isEmpty {
+                Button("用默认") {
+                    draftConfigDirsBox.value[cfg.id] = ""
+                    commitAndTest(cfg: cfg)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            } else if sameKindCount >= 2 {
+                Button("生成隔离目录") {
+                    draftConfigDirsBox.value[cfg.id] = ProviderConfig.suggestedProfileDir(kind: cfg.kind, accountSlug: String(cfg.id.suffix(6)))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func providerAuthFields(cfg: ProviderConfig, currentDraftToken: String) -> some View {
+        if cfg.kind == .custom {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Shell 脚本命令（编辑完成后点右侧“保存并测试”生效，绝不在打字时执行）")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                TextField("Command", text: Binding(
+                    get: { draftCommandsBox.value[cfg.id] ?? cfg.customCommand },
+                    set: { val in draftCommandsBox.value[cfg.id] = val }
+                ))
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 11, design: .monospaced))
+                .onSubmit { commitAndTest(cfg: cfg) }
+            }
+        } else if cfg.kind == .antigravity {
+            HStack(spacing: 6) {
+                Text("绑定邮箱")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 78, alignment: .leading)
+
+                TextField("自动识别 agy 登录邮箱；多账号切号后自动保留上次缓存", text: Binding(
+                    get: { draftAccountIDsBox.value[cfg.id] ?? cfg.accountID },
+                    set: { val in draftAccountIDsBox.value[cfg.id] = val }
+                ))
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 11))
+                .onSubmit { commitAndTest(cfg: cfg) }
+            }
+        } else {
+            HStack(spacing: 6) {
+                Text("手动 Token")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 78, alignment: .leading)
+
+                SecureField(tokenPlaceholder(for: cfg.kind), text: Binding(
+                    get: { draftTokensBox.value[cfg.id] ?? cfg.manualToken },
+                    set: { val in draftTokensBox.value[cfg.id] = val }
+                ))
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { commitAndTest(cfg: cfg) }
+
+                Button("粘贴") {
+                    if let str = NSPasteboard.general.string(forType: .string) {
+                        draftTokensBox.value[cfg.id] = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                        commitAndTest(cfg: cfg)
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                if !currentDraftToken.isEmpty {
+                    Button("清空") {
+                        draftTokensBox.value[cfg.id] = ""
+                        commitAndTest(cfg: cfg)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+
+            if cfg.kind == .codex {
+                HStack(spacing: 6) {
+                    Text("Account ID")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 78, alignment: .leading)
+                    TextField("可选 ChatGPT-Account-Id（直接粘贴整段 auth.json 时自动解析）", text: Binding(
+                        get: { draftAccountIDsBox.value[cfg.id] ?? cfg.accountID },
+                        set: { val in draftAccountIDsBox.value[cfg.id] = val }
+                    ))
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11, design: .monospaced))
+                    .onSubmit { commitAndTest(cfg: cfg) }
+                }
+            }
+        }
+    }
+
+    private func providerActionFooter(cfg: ProviderConfig, hasUnsavedDraft: Bool) -> some View {
+        HStack(spacing: 8) {
+            if cfg.kind != .custom {
+                Button(loginActionTitle(for: cfg)) {
+                    triggerProviderLogin(for: cfg)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
+            if store.canDeleteProvider(id: cfg.id) {
+                Button(cfg.kind == .custom ? "删除自定义平台" : "删除此账号", role: .destructive) {
+                    draftCommandsBox.value.removeValue(forKey: cfg.id)
+                    draftTokensBox.value.removeValue(forKey: cfg.id)
+                    draftConfigDirsBox.value.removeValue(forKey: cfg.id)
+                    draftAccountIDsBox.value.removeValue(forKey: cfg.id)
+                    store.removeProvider(id: cfg.id)
+                }
+                .controlSize(.small)
+            }
+
+            Spacer()
+            if hasUnsavedDraft {
+                Button("保存并测试") {
+                    commitAndTest(cfg: cfg)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            } else {
+                Button("立即测试连接") {
+                    Task { await store.refreshProvider(id: cfg.id, force: true) }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
     }
 
     private func commitAndTest(cfg: ProviderConfig) {

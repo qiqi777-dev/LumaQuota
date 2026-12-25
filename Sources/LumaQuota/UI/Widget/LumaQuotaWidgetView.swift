@@ -911,6 +911,37 @@ private struct ProviderDetailCardRow: View {
         return (max(scaled, floorVal) * 2.0).rounded() / 2.0
     }
 
+    private var pinForegroundColor: Color {
+        if isPinnedToRing { return palette.primaryColor }
+        return isRingSlotFull ? Color.white.opacity(0.38) : Color.white.opacity(0.80)
+    }
+
+    private var pinBackgroundColor: Color {
+        isPinnedToRing ? palette.primaryColor.opacity(0.16) : Color.white.opacity(0.09)
+    }
+
+    private var pinBorderColor: Color {
+        isPinnedToRing ? palette.primaryColor.opacity(0.42) : Color.white.opacity(0.14)
+    }
+
+    private var cardFillColor: Color {
+        Color.white.opacity(isPinnedToRing ? 0.065 : 0.045)
+    }
+
+    private var cardStrokeColor: Color {
+        if isLowMonitoredAlert {
+            return Color(red: 0.98, green: 0.25, blue: 0.36).opacity(0.55)
+        }
+        return Color.white.opacity(isPinnedToRing ? 0.11 : 0.075)
+    }
+
+    private var subLineText: String? {
+        var parts: [String] = []
+        if let email = snapshot.displayAccountHint { parts.append(email) }
+        if let note = snapshot.extraNote, !note.isEmpty { parts.append(note) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     var body: some View {
         HStack(spacing: 10) {
             MiniDualQuotaRingView(
@@ -922,194 +953,189 @@ private struct ProviderDetailCardRow: View {
             )
 
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 5) {
-                    Text(snapshot.displayName)
-                        .font(.system(size: fs(12.0, minLowDPI: 12.5), weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-
-                    if let plan = snapshot.planName, !plan.isEmpty {
-                        Text(plan)
-                            .font(.system(size: fs(8.8, minLowDPI: 9.5), weight: .semibold, design: .rounded))
-                            .foregroundStyle(palette.primaryColor)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(
-                                Capsule().fill(palette.primaryColor.opacity(0.18))
-                            )
-                            .lineLimit(1)
-                    }
-
-                    Spacer(minLength: 2)
-
-                    if isLowMonitoredAlert {
-                        Text("低额度")
-                            .font(.system(size: fs(8.8, minLowDPI: 9.5), weight: .bold, design: .rounded))
-                            .foregroundStyle(Color(red: 1.0, green: 0.40, blue: 0.46))
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(
-                                Capsule().fill(Color(red: 1.0, green: 0.28, blue: 0.36).opacity(0.20))
-                            )
-                    } else if isLowUnmonitored {
-                        Text("低余量")
-                            .font(.system(size: fs(8.5, minLowDPI: 9.5), weight: .semibold, design: .rounded))
-                            .foregroundStyle(.white.opacity(0.68))
-                            .padding(.horizontal, 4.5)
-                            .padding(.vertical, 1)
-                            .background(
-                                Capsule().fill(Color.white.opacity(0.10))
-                            )
-                    }
-
-                    if isSorting {
-                        HStack(spacing: 2) {
-                            Button { onMove(-1) } label: {
-                                Image(systemName: "chevron.up")
-                                    .font(.system(size: 8, weight: .bold))
-                                    .foregroundStyle(canMoveUp ? .white.opacity(0.88) : .white.opacity(0.24))
-                                    .frame(width: 17, height: 17)
-                                    .background(Circle().fill(Color.white.opacity(0.10)))
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(!canMoveUp)
-
-                            Button { onMove(1) } label: {
-                                Image(systemName: "chevron.down")
-                                    .font(.system(size: 8, weight: .bold))
-                                    .foregroundStyle(canMoveDown ? .white.opacity(0.88) : .white.opacity(0.24))
-                                    .frame(width: 17, height: 17)
-                                    .background(Circle().fill(Color.white.opacity(0.10)))
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(!canMoveDown)
-                        }
-                    }
-
-                    Button {
-                        onTogglePin()
-                    } label: {
-                        HStack(spacing: 2.5) {
-                            Image(systemName: isPinnedToRing ? "circle.inset.filled" : "circle.dashed")
-                                .font(.system(size: 8.5, weight: .semibold))
-                            if let ringIndex {
-                                Text("\(ringIndex + 1)")
-                                    .font(.system(size: fs(8.8, minLowDPI: 9.5), weight: .bold, design: .rounded))
-                                    .monospacedDigit()
-                            } else {
-                                Text("上环")
-                                    .font(.system(size: fs(8.5, minLowDPI: 9.5), weight: .semibold, design: .rounded))
-                            }
-                        }
-                        .foregroundStyle(
-                            isPinnedToRing
-                                ? palette.primaryColor
-                                : (isRingSlotFull ? .white.opacity(0.38) : .white.opacity(0.80))
-                        )
-                        .padding(.horizontal, 5.5)
-                        .padding(.vertical, 2)
-                        .background(
-                            Capsule()
-                                .fill(isPinnedToRing ? palette.primaryColor.opacity(0.16) : Color.white.opacity(0.09))
-                                .overlay(
-                                    Capsule().stroke(
-                                        isPinnedToRing ? palette.primaryColor.opacity(0.42) : Color.white.opacity(0.14),
-                                        lineWidth: 0.6
-                                    )
-                                )
-                        )
-                    }
-                    .buttonStyle(TactileSpringButtonStyle())
-                    .help(
-                        isPinnedToRing
-                            ? "点击取消此环展示（其余圆环自动收缩）"
-                            : (isRingSlotFull ? "圆环已满，请先取消上方一个环再补充" : "点击添加到同心圆展示并开启预警")
-                    )
-                }
-
-                switch snapshot.status {
-                case .ready:
-                    VStack(spacing: 3.5) {
-                        if let fh = snapshot.fiveHour {
-                            QuotaLinearBarRow(
-                                label: fh.label,
-                                percent: fh.remainingPercent,
-                                resetText: ResetTimeFormatter.format(date: fh.resetDate, rawText: fh.resetText, compact: true, now: now),
-                                color: palette.primaryColor,
-                                opacity: 1.0,
-                                fontScale: fontScale,
-                                isLowDPI: isLowDPI
-                            )
-                        }
-                        if let wk = snapshot.weekly {
-                            QuotaLinearBarRow(
-                                label: wk.label,
-                                percent: wk.remainingPercent,
-                                resetText: ResetTimeFormatter.format(date: wk.resetDate, rawText: wk.resetText, compact: true, now: now),
-                                color: palette.weeklyTintColor,
-                                opacity: 0.48,
-                                fontScale: fontScale,
-                                isLowDPI: isLowDPI
-                            )
-                        }
-                        let subLine: String? = {
-                            var parts: [String] = []
-                            if let email = snapshot.displayAccountHint { parts.append(email) }
-                            if let note = snapshot.extraNote, !note.isEmpty { parts.append(note) }
-                            return parts.isEmpty ? nil : parts.joined(separator: " · ")
-                        }()
-                        if let subLine {
-                            HStack {
-                                Text(subLine)
-                                    .font(.system(size: fs(9.5, minLowDPI: 10.0), weight: .medium))
-                                    .foregroundStyle(snapshot.isStale ? Color(red: 1.0, green: 0.80, blue: 0.40) : .white.opacity(0.68))
-                                    .lineLimit(1)
-                                Spacer()
-                            }
-                        }
-                    }
-
-                case .loading, .idle:
-                    Text("正在读取本地额度…")
-                        .font(.system(size: fs(10.5, minLowDPI: 11.0)))
-                        .foregroundStyle(.white.opacity(0.68))
-
-                case .notConfigured(let hint):
-                    HStack(spacing: 6) {
-                        Text(hint)
-                            .font(.system(size: fs(9.8, minLowDPI: 10.5)))
-                            .foregroundStyle(.white.opacity(0.68))
-                            .lineLimit(1)
-                        Spacer()
-                        Button("配置") { onConfigure() }
-                            .font(.system(size: fs(9.8, minLowDPI: 10.5), weight: .semibold))
-                            .foregroundStyle(palette.primaryColor)
-                            .buttonStyle(.plain)
-                    }
-
-                case .error(let msg):
-                    Text(msg)
-                        .font(.system(size: fs(9.8, minLowDPI: 10.5)))
-                        .foregroundStyle(Color(red: 1.0, green: 0.54, blue: 0.58))
-                        .lineLimit(1)
-                }
+                headerRow
+                statusBody
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8.5)
         .background(
             RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(Color.white.opacity(isPinnedToRing ? 0.065 : 0.045))
+                .fill(cardFillColor)
                 .overlay(
                     RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .stroke(
-                            isLowMonitoredAlert
-                                ? Color(red: 0.98, green: 0.25, blue: 0.36).opacity(0.55)
-                                : Color.white.opacity(isPinnedToRing ? 0.11 : 0.075),
-                            lineWidth: isLowMonitoredAlert ? 1.0 : 0.75
-                        )
+                        .stroke(cardStrokeColor, lineWidth: isLowMonitoredAlert ? 1.0 : 0.75)
                 )
         )
+    }
+
+    private var headerRow: some View {
+        HStack(spacing: 5) {
+            Text(snapshot.displayName)
+                .font(.system(size: fs(12.0, minLowDPI: 12.5), weight: .semibold, design: .rounded))
+                .foregroundStyle(Color.white)
+                .lineLimit(1)
+
+            if let plan = snapshot.planName, !plan.isEmpty {
+                Text(plan)
+                    .font(.system(size: fs(8.8, minLowDPI: 9.5), weight: .semibold, design: .rounded))
+                    .foregroundStyle(palette.primaryColor)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(palette.primaryColor.opacity(0.18)))
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 2)
+
+            alertBadgeView
+            if isSorting { sortControlsView }
+            pinToggleButton
+        }
+    }
+
+    @ViewBuilder
+    private var alertBadgeView: some View {
+        if isLowMonitoredAlert {
+            Text("低额度")
+                .font(.system(size: fs(8.8, minLowDPI: 9.5), weight: .bold, design: .rounded))
+                .foregroundStyle(Color(red: 1.0, green: 0.40, blue: 0.46))
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background(Capsule().fill(Color(red: 1.0, green: 0.28, blue: 0.36).opacity(0.20)))
+        } else if isLowUnmonitored {
+            Text("低余量")
+                .font(.system(size: fs(8.5, minLowDPI: 9.5), weight: .semibold, design: .rounded))
+                .foregroundStyle(Color.white.opacity(0.68))
+                .padding(.horizontal, 4.5)
+                .padding(.vertical, 1)
+                .background(Capsule().fill(Color.white.opacity(0.10)))
+        }
+    }
+
+    private var sortControlsView: some View {
+        let upColor = canMoveUp ? Color.white.opacity(0.88) : Color.white.opacity(0.24)
+        let downColor = canMoveDown ? Color.white.opacity(0.88) : Color.white.opacity(0.24)
+        return HStack(spacing: 2) {
+            Button { onMove(-1) } label: {
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(upColor)
+                    .frame(width: 17, height: 17)
+                    .background(Circle().fill(Color.white.opacity(0.10)))
+            }
+            .buttonStyle(.plain)
+            .disabled(!canMoveUp)
+
+            Button { onMove(1) } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(downColor)
+                    .frame(width: 17, height: 17)
+                    .background(Circle().fill(Color.white.opacity(0.10)))
+            }
+            .buttonStyle(.plain)
+            .disabled(!canMoveDown)
+        }
+    }
+
+    private var pinToggleButton: some View {
+        let helpText = isPinnedToRing
+            ? "点击取消此环展示（其余圆环自动收缩）"
+            : (isRingSlotFull ? "圆环已满，请先取消上方一个环再补充" : "点击添加到同心圆展示并开启预警")
+        return Button {
+            onTogglePin()
+        } label: {
+            HStack(spacing: 2.5) {
+                Image(systemName: isPinnedToRing ? "circle.inset.filled" : "circle.dashed")
+                    .font(.system(size: 8.5, weight: .semibold))
+                if let ringIndex {
+                    Text("\(ringIndex + 1)")
+                        .font(.system(size: fs(8.8, minLowDPI: 9.5), weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                } else {
+                    Text("上环")
+                        .font(.system(size: fs(8.5, minLowDPI: 9.5), weight: .semibold, design: .rounded))
+                }
+            }
+            .foregroundStyle(pinForegroundColor)
+            .padding(.horizontal, 5.5)
+            .padding(.vertical, 2)
+            .background(
+                Capsule()
+                    .fill(pinBackgroundColor)
+                    .overlay(Capsule().stroke(pinBorderColor, lineWidth: 0.6))
+            )
+        }
+        .buttonStyle(TactileSpringButtonStyle())
+        .help(helpText)
+    }
+
+    @ViewBuilder
+    private var statusBody: some View {
+        switch snapshot.status {
+        case .ready:
+            VStack(spacing: 3.5) {
+                if let fh = snapshot.fiveHour {
+                    QuotaLinearBarRow(
+                        label: fh.label,
+                        percent: fh.remainingPercent,
+                        resetText: ResetTimeFormatter.format(date: fh.resetDate, rawText: fh.resetText, compact: true, now: now),
+                        color: palette.primaryColor,
+                        opacity: 1.0,
+                        fontScale: fontScale,
+                        isLowDPI: isLowDPI
+                    )
+                }
+                if let wk = snapshot.weekly {
+                    QuotaLinearBarRow(
+                        label: wk.label,
+                        percent: wk.remainingPercent,
+                        resetText: ResetTimeFormatter.format(date: wk.resetDate, rawText: wk.resetText, compact: true, now: now),
+                        color: palette.weeklyTintColor,
+                        opacity: 0.48,
+                        fontScale: fontScale,
+                        isLowDPI: isLowDPI
+                    )
+                }
+                if let subLine = subLineText {
+                    let noteColor: Color = snapshot.isStale
+                        ? Color(red: 1.0, green: 0.80, blue: 0.40)
+                        : Color.white.opacity(0.68)
+                    HStack {
+                        Text(subLine)
+                            .font(.system(size: fs(9.5, minLowDPI: 10.0), weight: .medium))
+                            .foregroundStyle(noteColor)
+                            .lineLimit(1)
+                        Spacer()
+                    }
+                }
+            }
+
+        case .loading, .idle:
+            Text("正在读取本地额度…")
+                .font(.system(size: fs(10.5, minLowDPI: 11.0)))
+                .foregroundStyle(Color.white.opacity(0.68))
+
+        case .notConfigured(let hint):
+            HStack(spacing: 6) {
+                Text(hint)
+                    .font(.system(size: fs(9.8, minLowDPI: 10.5)))
+                    .foregroundStyle(Color.white.opacity(0.68))
+                    .lineLimit(1)
+                Spacer()
+                Button("配置") { onConfigure() }
+                    .font(.system(size: fs(9.8, minLowDPI: 10.5), weight: .semibold))
+                    .foregroundStyle(palette.primaryColor)
+                    .buttonStyle(.plain)
+            }
+
+        case .error(let msg):
+            Text(msg)
+                .font(.system(size: fs(9.8, minLowDPI: 10.5)))
+                .foregroundStyle(Color(red: 1.0, green: 0.54, blue: 0.58))
+                .lineLimit(1)
+        }
     }
 }
 
