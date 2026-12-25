@@ -17,16 +17,13 @@ struct LumaQuotaWidgetView: View {
     private var isOrb: Bool { store.visualMode == .compactOrb }
     private var isExpanded: Bool { store.visualMode == .expandedCard }
 
-    /// Velocity-continuous physical springs — identical forward & reverse stiffness for 100% C¹ interruptible retargeting!
-    private var shellSpring: Animation {
-        let involvesCard = (store.visualMode == .expandedCard || store.lastVisualMode == .expandedCard)
-        return involvesCard
-            ? .spring(duration: 0.34, bounce: 0.11)
-            : .spring(duration: 0.28, bounce: 0.14)
+    /// Unified velocity-continuous spring (same stiffness forward & reverse + blendDuration for silky mid-flight interruption!)
+    private var morphSpring: Animation {
+        .spring(response: 0.34, dampingFraction: 0.84, blendDuration: 0.14)
     }
 
     private var drawerSpring: Animation {
-        .spring(duration: 0.26, bounce: 0.13)
+        .spring(response: 0.28, dampingFraction: 0.82, blendDuration: 0.12)
     }
 
     private var sliverHeight: CGFloat {
@@ -61,12 +58,29 @@ struct LumaQuotaWidgetView: View {
         store.activeDrawerTarget != .none ? store.activeDrawerTarget : store.lastVisibleDrawerTarget
     }
 
+    /// Drawer height stays slimmer than orbDiameter with crisp vertical comfort for Chinese 3-line text across resolutions.
     private var drawerHeight: CGFloat {
-        store.drawerHeight(for: renderedDrawerTarget)
+        let s = store.effectiveUIScale
+        let maxAllowed = max(72 * s, store.orbDiameter - 6)
+        switch renderedDrawerTarget {
+        case .centerOverview:
+            let rows = max(2, store.visibleRingSnapshots.count)
+            return min(maxAllowed, (36 + CGFloat(rows) * 18.5) * s).rounded()
+        case .ring, .none:
+            return min(maxAllowed, 84 * s).rounded()
+        }
     }
 
     private var drawerVisibleWidth: CGFloat {
-        store.drawerVisibleWidth(for: renderedDrawerTarget)
+        let s = min(1.22, store.effectiveUIScale)
+        switch renderedDrawerTarget {
+        case .centerOverview:
+            let rings = store.visibleRingSnapshots
+            let hasLongCode = rings.contains { store.compactRingCode(for: $0, in: rings).count > 3 }
+            return ((hasLongCode ? 182 : 172) * s).rounded()
+        case .ring, .none:
+            return (168 * s).rounded()
+        }
     }
 
     private let drawerTuckOverlap: CGFloat = 24
@@ -78,29 +92,38 @@ struct LumaQuotaWidgetView: View {
         ZStack(alignment: store.anchorAlignment) {
             Color.clear
 
-            // Layer 0: Drawer anchored strictly to the Orb's exact footprint so its height NEVER shifts the sliver/card anchor!
-            if store.visibleRingSnapshots.count >= 2 {
-                slidingDrawerCard(slidesLeft: dockRight, isOpen: drawerOpen)
-                    .frame(width: store.orbDiameter, height: store.orbDiameter, alignment: dockRight ? .trailing : .leading)
-                    .offset(x: store.edgePeekOffsetX)
-                    .animation(shellSpring, value: store.visualMode)
-                    .padding(shadowMargin)
-                    .zIndex(0)
-            }
+            HStack(alignment: store.settings.anchorTop ? .top : .bottom, spacing: 0) {
+                if store.settings.edgeAutoHideEnabled && store.settings.dockedEdge == .left && !isSliver {
+                    // Fixed 48pt height (always <= sliver/orb height) so HStack NEVER changes height or bounces vertically on expand!
+                    Color.white.opacity(0.001)
+                        .frame(width: 6, height: 48)
+                        .onHover { onHoverOrbChanged($0) }
+                }
 
-            // Layer 1: Main Morphing Shell pinned directly to store.anchorAlignment with pure-GPU edgePeekOffsetX glide!
-            morphingShell
-                .onHover { onHoverOrbChanged($0) }
-                .offset(x: store.edgePeekOffsetX)
-                .animation(shellSpring, value: store.visualMode)
-                .padding(shadowMargin)
-                .zIndex(1)
+                ZStack(alignment: dockRight ? .trailing : .leading) {
+                    if isOrb && store.visibleRingSnapshots.count >= 2 {
+                        slidingDrawerCard(slidesLeft: dockRight, isOpen: drawerOpen)
+                            .zIndex(0)
+                    }
+
+                    morphingShell
+                        .onHover { onHoverOrbChanged($0) }
+                        .zIndex(1)
+                }
+
+                if store.settings.edgeAutoHideEnabled && store.settings.dockedEdge == .right && !isSliver {
+                    Color.white.opacity(0.001)
+                        .frame(width: 6, height: 48)
+                        .onHover { onHoverOrbChanged($0) }
+                }
+            }
+            .padding(shadowMargin)
         }
         .frame(width: canvasSize.width, height: canvasSize.height, alignment: store.anchorAlignment)
         .preferredColorScheme(.dark)
     }
 
-    // MARK: - Plan A: Behind-Orb Pure-GPU Sliding Frosted Glass Drawer (Zero Layout Thrash!)
+    // MARK: - Plan A: Behind-Orb Sliding Frosted Glass Drawer
 
     private func slidingDrawerCard(slidesLeft: Bool, isOpen: Bool) -> some View {
         let totalWidth = drawerVisibleWidth + drawerTuckOverlap
@@ -113,19 +136,7 @@ struct LumaQuotaWidgetView: View {
             return BrandThemeColor.auroraCyan.primaryColor
         }()
 
-        // Pure-GPU offset(x:) translation instead of CPU-thrashing .padding() animation!
-        let openDistance = max(0, store.orbDiameter - drawerTuckOverlap)
-        let offsetX: CGFloat = isOpen
-            ? (slidesLeft ? -openDistance : openDistance)
-            : (slidesLeft ? -4 : 4)
-        let isOverviewTarget: Bool = {
-            if case .ring(let id) = renderedDrawerTarget,
-               store.visibleRingSnapshots.contains(where: { $0.id == id }) {
-                return false
-            }
-            return true
-        }()
-        let slideDelta: CGFloat = store.drawerSwitchDirection >= 0 ? 5.5 : -5.5
+        let openPadding = max(0, store.orbDiameter - drawerTuckOverlap)
 
         return ZStack {
             shape.fill(.regularMaterial)
@@ -150,29 +161,18 @@ struct LumaQuotaWidgetView: View {
                 )
             )
 
-            ZStack {
-                if !isOverviewTarget,
-                   case .ring(let id) = renderedDrawerTarget,
-                   let snap = store.visibleRingSnapshots.first(where: { $0.id == id }) {
-                    singleRingDrawerBody(snap)
-                        .transition(
-                            .asymmetric(
-                                insertion: .offset(y: slideDelta).combined(with: .opacity),
-                                removal: .offset(y: -slideDelta * 0.6).combined(with: .opacity)
-                            )
-                        )
-                } else {
+            Group {
+                switch renderedDrawerTarget {
+                case .ring(let id):
+                    if let snap = store.visibleRingSnapshots.first(where: { $0.id == id }) {
+                        singleRingDrawerBody(snap)
+                    } else {
+                        overviewDrawerBody
+                    }
+                case .centerOverview, .none:
                     overviewDrawerBody
-                        .transition(
-                            .asymmetric(
-                                insertion: .offset(y: slideDelta).combined(with: .opacity),
-                                removal: .offset(y: -slideDelta * 0.6).combined(with: .opacity)
-                            )
-                        )
                 }
             }
-            .clipped()
-            .animation(.spring(duration: 0.22, bounce: 0.08), value: isOverviewTarget)
             .padding(.leading, slidesLeft ? 12 : (drawerTuckOverlap + 10))
             .padding(.trailing, slidesLeft ? (drawerTuckOverlap + 10) : 12)
             .padding(.vertical, 8)
@@ -195,6 +195,7 @@ struct LumaQuotaWidgetView: View {
         )
         .shadow(color: Color.black.opacity(0.28), radius: 12, x: 0, y: 5)
         .contentShape(shape)
+        // Strictly attach `.onHover` BEFORE `.padding(...)` so hover area matches ONLY the visible drawer card (BUG-04)!
         .onHover { hovering in
             if hovering && !isOpen { return }
             onHoverDrawerChanged(hovering)
@@ -202,18 +203,17 @@ struct LumaQuotaWidgetView: View {
         .onDisappear {
             onHoverDrawerChanged(false)
         }
-        .animation(.spring(duration: 0.24, bounce: 0.10), value: renderedDrawerTarget)
-        .scaleEffect(x: isOpen ? 1.0 : 0.78, y: isOpen ? 1.0 : 0.90, anchor: slidesLeft ? .trailing : .leading)
-        .offset(x: offsetX)
-        .animation(drawerSpring, value: isOpen)
+        .padding(.trailing, slidesLeft ? (isOpen ? openPadding : 14) : 0)
+        .padding(.leading, slidesLeft ? 0 : (isOpen ? openPadding : 14))
+        .scaleEffect(x: isOpen ? 1.0 : 0.48, y: isOpen ? 1.0 : 0.86, anchor: slidesLeft ? .trailing : .leading)
         .opacity(isOpen ? 1.0 : 0.0)
-        .animation(isOpen ? .easeOut(duration: 0.15) : .easeOut(duration: 0.10), value: isOpen)
         .allowsHitTesting(isOpen)
+        .animation(drawerSpring, value: isOpen)
+        .animation(.spring(response: 0.24, dampingFraction: 0.82, blendDuration: 0.10), value: renderedDrawerTarget)
     }
 
     private func singleRingDrawerBody(_ snap: ProviderQuotaSnapshot) -> some View {
         let palette = store.resolvedPalette(for: snap)
-        let titleSlide: CGFloat = store.drawerSwitchDirection >= 0 ? 6.0 : -6.0
 
         return VStack(alignment: .leading, spacing: 3.5) {
             HStack(spacing: 5) {
@@ -221,24 +221,13 @@ struct LumaQuotaWidgetView: View {
                     .fill(palette.primaryColor)
                     .frame(width: 6, height: 6)
                     .shadow(color: palette.primaryColor.opacity(0.75), radius: 2.5)
-                    .animation(.easeOut(duration: 0.18), value: snap.id)
 
-                ZStack(alignment: .leading) {
-                    Text(snap.displayName)
-                        .font(.system(size: store.scaledFontSize(11.5, minLowDPI: 12.0), weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .id("drawer-title-\(snap.id)")
-                        .transition(
-                            .asymmetric(
-                                insertion: .offset(y: titleSlide).combined(with: .opacity),
-                                removal: .offset(y: -titleSlide).combined(with: .opacity)
-                            )
-                        )
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .clipped()
-                .animation(.spring(duration: 0.22, bounce: 0.08), value: snap.id)
+                Text(snap.displayName)
+                    .font(.system(size: store.scaledFontSize(11.5, minLowDPI: 12.0), weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+
+                Spacer(minLength: 2)
 
                 Button {
                     onToggleExpanded()
@@ -270,7 +259,6 @@ struct LumaQuotaWidgetView: View {
                                 .font(.system(size: store.scaledFontSize(9.5, minLowDPI: 10.5), weight: .medium, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(.white.opacity(0.68))
-                                .contentTransition(.numericText())
                         }
                     } else if let wk = snap.weekly {
                         Text(wk.percentText)
@@ -287,11 +275,9 @@ struct LumaQuotaWidgetView: View {
                                 .font(.system(size: store.scaledFontSize(9.5, minLowDPI: 10.5), weight: .medium, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(.white.opacity(0.68))
-                                .contentTransition(.numericText())
                         }
                     }
                 }
-                .animation(.spring(duration: 0.24, bounce: 0.08), value: snap.id)
 
                 if let wk = snap.weekly, snap.fiveHour != nil {
                     HStack(spacing: 4) {
@@ -309,10 +295,8 @@ struct LumaQuotaWidgetView: View {
                                 .font(.system(size: store.scaledFontSize(9.2, minLowDPI: 10.0), weight: .medium, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(.white.opacity(0.62))
-                                .contentTransition(.numericText())
                         }
                     }
-                    .animation(.spring(duration: 0.24, bounce: 0.08), value: snap.id)
                 }
             } else {
                 Text(drawerStatusMessage(snap.status))
@@ -443,36 +427,33 @@ struct LumaQuotaWidgetView: View {
                 )
             )
 
-            // Layer A: Edge Sliver — fast crisp fade-out (65ms) + clean spring tuck, ZERO blurry overlap!
+            // Layer A: Edge Sliver (crisp phased opacity — fast exit, clean entrance, ZERO blurry dissolve!)
             edgeSliverContent
                 .frame(width: 14, height: sliverHeight)
-                .scaleEffect(x: isSliver ? 1.0 : 0.72, y: isSliver ? 1.0 : 0.84, anchor: store.anchorUnitPoint)
-                .animation(shellSpring, value: store.visualMode)
-                .opacity(isSliver ? 1.0 : 0.0)
-                .animation(isSliver ? .easeOut(duration: 0.13).delay(0.045) : .easeOut(duration: 0.065), value: isSliver)
+                .scaleEffect(isSliver ? 1.0 : 0.78, anchor: store.anchorUnitPoint)
+                .animation(morphSpring, value: store.visualMode)
+                .opacity(isSliver ? 1 : 0)
+                .animation(isSliver ? .easeOut(duration: 0.14).delay(0.04) : .easeOut(duration: 0.08), value: isSliver)
                 .allowsHitTesting(isSliver)
 
-            // Layer B: Concentric Orb — razor-sharp vectors (NO Gaussian blur!), natural bloom-out & tuck-in!
+            // Layer B: Concentric Orb (razor-sharp vectors, ZERO Gaussian blur!)
             compactOrbContent
                 .frame(width: store.orbDiameter, height: store.orbDiameter)
-                .scaleEffect(isOrb ? 1.0 : (isExpanded ? 1.06 : 0.78), anchor: store.anchorUnitPoint)
-                .animation(shellSpring, value: store.visualMode)
-                .opacity(isOrb ? 1.0 : 0.0)
-                .animation(isOrb ? .easeOut(duration: 0.14).delay(0.035) : .easeOut(duration: 0.07), value: isOrb)
+                .scaleEffect(isOrb ? 1.0 : (isExpanded ? 1.05 : 0.78), anchor: store.anchorUnitPoint)
+                .animation(morphSpring, value: store.visualMode)
+                .opacity(isOrb ? 1 : 0)
+                .animation(isOrb ? .easeOut(duration: 0.15).delay(0.04) : .easeOut(duration: 0.08), value: isOrb)
                 .allowsHitTesting(isOrb)
 
-            // Layer C: Expanded Card — mounted ONLY when open or collapsing (0% hidden-tree cost during sliver ⇄ orb hover!), razor-sharp directional reveal!
-            if store.isExpandedLayerMounted || isExpanded {
-                expandedCardContent
-                    .frame(width: store.expandedCardWidth)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .scaleEffect(isExpanded ? 1.0 : 0.94, anchor: store.anchorUnitPoint)
-                    .offset(y: isExpanded ? 0 : (store.settings.anchorTop ? -5 : 5))
-                    .animation(shellSpring, value: store.visualMode)
-                    .opacity(isExpanded ? 1.0 : 0.0)
-                    .animation(isExpanded ? .easeOut(duration: 0.16).delay(0.05) : .easeOut(duration: 0.075), value: isExpanded)
-                    .allowsHitTesting(isExpanded)
-            }
+            // Layer C: Expanded Multi-Platform Card (stays pre-mounted for zero pop-in jump, razor-sharp reveal without blur!)
+            expandedCardContent
+                .frame(width: store.expandedCardWidth)
+                .fixedSize(horizontal: false, vertical: true)
+                .scaleEffect(isExpanded ? 1.0 : 0.93, anchor: store.anchorUnitPoint)
+                .animation(morphSpring, value: store.visualMode)
+                .opacity(isExpanded ? 1 : 0)
+                .animation(isExpanded ? .easeOut(duration: 0.16).delay(0.05) : .easeOut(duration: 0.08), value: isExpanded)
+                .allowsHitTesting(isExpanded)
         }
         .frame(width: targetWidth, height: targetHeight, alignment: store.anchorAlignment)
         .clipShape(shape)
@@ -518,11 +499,11 @@ struct LumaQuotaWidgetView: View {
                 .allowsHitTesting(false)
             }
         }
-        .animation(shellSpring, value: store.visualMode)
-        .animation(.spring(duration: 0.32, bounce: 0.12), value: store.orbDiameter)
-        .animation(.spring(duration: 0.28, bounce: 0.08), value: store.expandedCardSize.height)
+        .animation(morphSpring, value: store.visualMode)
+        .animation(.spring(response: 0.34, dampingFraction: 0.84, blendDuration: 0.12), value: store.orbDiameter)
+        .animation(.spring(response: 0.30, dampingFraction: 0.86, blendDuration: 0.10), value: store.expandedCardSize.height)
         .scaleEffect(isOrb && store.isHoveringOrb && !store.isDragging && store.visibleRingSnapshots.count == 1 ? 1.032 : 1.0, anchor: store.anchorUnitPoint)
-        .animation(.spring(duration: 0.22, bounce: 0.16), value: isOrb && store.isHoveringOrb && !store.isDragging && store.visibleRingSnapshots.count == 1)
+        .animation(.spring(response: 0.24, dampingFraction: 0.76, blendDuration: 0.10), value: isOrb && store.isHoveringOrb && !store.isDragging && store.visibleRingSnapshots.count == 1)
         .contentShape(shape)
         .contextMenu {
             Button(isExpanded ? "收起为同心圆" : "展开额度详情") {

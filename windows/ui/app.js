@@ -655,17 +655,11 @@
     if (!open) {
       drawerEl.classList.add("hidden");
       drawerEl.setAttribute("aria-hidden", "true");
-      state.lastDrawerRenderKey = "";
       return;
     }
 
     drawerEl.classList.remove("hidden");
-    drawerEl.classList.remove("closing");
     drawerEl.setAttribute("aria-hidden", "false");
-
-    const targetKey = `${state.activeDrawer.type}:${state.activeDrawer.id || ""}`;
-    const animClass = targetKey !== state.lastDrawerRenderKey ? "drawer-content-anim" : "";
-    state.lastDrawerRenderKey = targetKey;
 
     const hasLongCode = rings.some((r) => compactRingCode(r, rings).length > 3);
     const dW = Math.round((state.activeDrawer.type === "center" ? (hasLongCode ? 182 : 172) : 170) * uiS);
@@ -692,7 +686,7 @@
       const fh = snap.fiveHour;
       const wk = snap.weekly;
       const mainWin = fh || wk;
-      drawerEl.innerHTML = `<div class="${animClass}">
+      drawerEl.innerHTML = `
         <div class="drawer-header">
           <span class="drawer-dot" style="background:${pal.c1};box-shadow:0 0 6px ${pal.c1}"></span>
           <span class="drawer-title">${escHtml(displayName(snap))}</span>
@@ -710,10 +704,10 @@
               <span class="drawer-reset">${escHtml(formatReset(wk.resetIso))}</span>
             </div>` : ""}
         ` : `<div style="font-size:10.5px;color:rgba(255,255,255,.72)">${escHtml(snap.statusMessage || "同步中…")}</div>`}
-      </div>`;
+      `;
     } else {
       const codeW = Math.round((hasLongCode ? 44 : 30) * uiS);
-      drawerEl.innerHTML = `<div class="${animClass}">
+      drawerEl.innerHTML = `
         <div style="font-size:calc(10px * var(--ui-scale));font-weight:700;color:rgba(255,255,255,.72);margin-bottom:4px">全部概览</div>
         ${rings.map((snap) => {
           const pal = resolvedPalette(snap);
@@ -727,7 +721,7 @@
             <span style="width:${Math.round(36 * uiS)}px;text-align:right;font-size:calc(9.2px * var(--ui-scale));color:rgba(255,255,255,.68)">${pw}</span>
           </div>`;
         }).join("")}
-      </div>`;
+      `;
     }
   }
 
@@ -1000,18 +994,14 @@
     state.isHoverOrb = true;
     clearTimeout(state.retractTimer);
     clearTimeout(state.drawerTimer);
-    clearTimeout(state.drawerShrinkTimer);
     if (state.mode === "sliver") {
       clearTimeout(state.peekTimer);
       state.peekTimer = setTimeout(() => {
-        if (state.isHoverOrb && state.mode === "sliver") {
-          state.lastExpandAt = performance.now();
-          setMode("orb");
-        }
-      }, 18);
+        if (state.isHoverOrb && state.mode === "sliver") setMode("orb");
+      }, 28);
     } else if (state.mode === "orb" && visibleRings().length === 1 && hasAnyAlert()) {
       clearTimeout(state.ackTimer);
-      state.ackTimer = setTimeout(() => acknowledgeAll(), 200);
+      state.ackTimer = setTimeout(() => acknowledgeAll(), 240);
     }
   });
 
@@ -1081,17 +1071,7 @@
     clearTimeout(state.drawerTimer);
     clearTimeout(state.drawerShrinkTimer);
     clearTimeout(state.retractTimer);
-    if (state.drawerClosing && !state.activeDrawer && state.lastVisibleDrawer && state.mode === "orb") {
-      state.drawerClosing = false;
-      state.activeDrawer = state.lastVisibleDrawer;
-      drawerEl.classList.remove("closing");
-      const rings = visibleRings();
-      const d = orbDiameter(rings.length);
-      renderDrawer(rings, d);
-      renderOrb(rings, d);
-    } else {
-      state.drawerClosing = false;
-    }
+    state.drawerClosing = false;
   });
 
   drawerEl.addEventListener("mouseleave", () => {
@@ -1104,33 +1084,29 @@
     clearTimeout(state.drawerTimer);
     state.drawerTimer = setTimeout(() => {
       if (!state.isHoverDrawer && !state.isHoverOrb && state.activeDrawer) {
-        state.lastVisibleDrawer = state.activeDrawer;
         state.activeDrawer = null;
         state.drawerClosing = true;
         const rings = visibleRings();
         const d = orbDiameter(rings.length);
         renderDrawer(rings, d);
-        drawerEl.classList.add("closing");
         renderOrb(rings, d);
         clearTimeout(state.drawerShrinkTimer);
         state.drawerShrinkTimer = setTimeout(() => {
           state.drawerClosing = false;
-          drawerEl.classList.remove("closing");
           if (!state.activeDrawer && state.mode === "orb") syncWindowBounds();
-        }, 240);
+        }, 280);
       }
-    }, 75);
+    }, 110);
   }
 
   function scheduleEdgeRetract() {
     clearTimeout(state.retractTimer);
     if (!state.settings?.edgeAutoHideEnabled || state.settings?.dockedEdge === "none" || state.mode !== "orb") return;
-    const midExpand = state.lastExpandAt && (performance.now() - state.lastExpandAt) < 220;
     state.retractTimer = setTimeout(() => {
       if (!state.isHoverOrb && !state.isHoverDrawer && state.mode === "orb") {
         setMode("sliver");
       }
-    }, midExpand ? 50 : 180);
+    }, 220);
   }
 
   // Context Menu

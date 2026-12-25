@@ -12,14 +12,15 @@ struct ConcentricQuotaRingsView: View {
     let diameter: CGFloat
     let onHoverTargetChanged: (OrbHoverTarget) -> Void
 
-    static func computeMetrics(diameter: CGFloat, scale: CGFloat, count: Int) -> [RingTrackMetric] {
-        let clampedCount = max(1, count)
+    private var metrics: [RingTrackMetric] {
+        let count = max(1, snapshots.count)
+        let scale = store.effectiveUIScale
         let lineWidth: CGFloat
         let gap: CGFloat
         let outerInset: CGFloat
 
         // Tight Apple Watch jewel proportions scaled cleanly with resolution: small clean center hole for 2..4 rings!
-        switch clampedCount {
+        switch count {
         case 1:
             lineWidth = 6.2 * scale
             gap = 0
@@ -43,52 +44,10 @@ struct ConcentricQuotaRingsView: View {
         }
 
         let outermostRadius = (diameter / 2.0) - outerInset - (lineWidth / 2.0)
-        return (0..<clampedCount).map { idx in
+        return (0..<count).map { idx in
             let r = max(12.0 * scale, outermostRadius - CGFloat(idx) * (lineWidth + gap))
             return RingTrackMetric(radius: r, lineWidth: lineWidth, gap: gap)
         }
-    }
-
-    static func resolveHoverTarget(
-        at point: CGPoint,
-        diameter: CGFloat,
-        scale: CGFloat,
-        snapshots: [ProviderQuotaSnapshot]
-    ) -> OrbHoverTarget {
-        guard snapshots.count >= 2 else { return .none }
-        let metrics = computeMetrics(diameter: diameter, scale: scale, count: snapshots.count)
-        let center = CGPoint(x: diameter / 2.0, y: diameter / 2.0)
-        let innerHoleRadius = metrics.last.map { max(10.0, $0.radius - $0.lineWidth / 2.0) } ?? (diameter * 0.25)
-        let dist = hypot(point.x - center.x, point.y - center.y)
-
-        if dist < max(11.0, innerHoleRadius - 0.5) {
-            return .centerOverview
-        }
-
-        var bestID: String? = nil
-        var bestDelta: CGFloat = .greatestFiniteMagnitude
-
-        for (idx, m) in metrics.enumerated() where idx < snapshots.count {
-            let halfBand = (m.lineWidth + max(m.gap, 2.4)) * 0.56
-            let delta = abs(dist - m.radius)
-            if delta <= halfBand && delta < bestDelta {
-                bestDelta = delta
-                bestID = snapshots[idx].id
-            }
-        }
-
-        if let bestID {
-            return .ring(bestID)
-        }
-
-        if dist <= diameter * 0.505, let first = snapshots.first {
-            return .ring(first.id)
-        }
-        return .none
-    }
-
-    private var metrics: [RingTrackMetric] {
-        Self.computeMetrics(diameter: diameter, scale: store.effectiveUIScale, count: snapshots.count)
     }
 
     private var innerHoleRadius: CGFloat {
@@ -125,10 +84,10 @@ struct ConcentricQuotaRingsView: View {
                         )
                     }
                     .opacity(isAlertFlashing ? 1.0 : baseOpacity)
-                    .scaleEffect(isThisHovered ? 1.024 : 1.0)
-                    .animation(.spring(duration: 0.20, bounce: 0.10), value: activeRingID)
-                    .animation(.spring(duration: 0.34, bounce: 0.14), value: metric.radius)
-                    .animation(.spring(duration: 0.34, bounce: 0.14), value: diameter)
+                    .scaleEffect(isThisHovered ? 1.022 : 1.0)
+                    .animation(.spring(response: 0.22, dampingFraction: 0.80, blendDuration: 0.10), value: activeRingID)
+                    .animation(.spring(response: 0.34, dampingFraction: 0.84, blendDuration: 0.12), value: metric.radius)
+                    .animation(.spring(response: 0.34, dampingFraction: 0.84, blendDuration: 0.12), value: diameter)
                 }
             }
 
@@ -162,17 +121,43 @@ struct ConcentricQuotaRingsView: View {
             guard snapshots.count >= 2 else { return }
             switch phase {
             case .active(let location):
-                let target = Self.resolveHoverTarget(
-                    at: location,
-                    diameter: diameter,
-                    scale: store.effectiveUIScale,
-                    snapshots: snapshots
-                )
+                let target = resolveHoverTarget(at: location, center: center, metrics: ringMetrics)
                 onHoverTargetChanged(target)
             case .ended:
                 onHoverTargetChanged(.none)
             }
         }
+    }
+
+    private func resolveHoverTarget(at point: CGPoint, center: CGPoint, metrics: [RingTrackMetric]) -> OrbHoverTarget {
+        let dist = hypot(point.x - center.x, point.y - center.y)
+
+        // Hovering inside the petite center glass hole -> opens All-Platforms Overview in the sliding drawer!
+        if dist < max(11.0, innerHoleRadius - 0.5) {
+            return .centerOverview
+        }
+
+        var bestID: String? = nil
+        var bestDelta: CGFloat = .greatestFiniteMagnitude
+
+        for (idx, m) in metrics.enumerated() where idx < snapshots.count {
+            let halfBand = (m.lineWidth + max(m.gap, 2.4)) * 0.56
+            let delta = abs(dist - m.radius)
+            if delta <= halfBand && delta < bestDelta {
+                bestDelta = delta
+                bestID = snapshots[idx].id
+            }
+        }
+
+        if let bestID {
+            return .ring(bestID)
+        }
+
+        // Cursor on the very outer 7pt frosted bezel defaults gently to outermost ring so drawer doesn't drop unexpectedly
+        if dist <= diameter * 0.505, let first = snapshots.first {
+            return .ring(first.id)
+        }
+        return .none
     }
 
     @ViewBuilder
@@ -247,7 +232,7 @@ struct ConcentricQuotaRingsView: View {
                     .frame(width: 3.5, height: 3.5)
             }
         }
-        .animation(.spring(duration: 0.20, bounce: 0.12), value: isCenterHovered)
+        .animation(.spring(response: 0.24, dampingFraction: 0.8), value: isCenterHovered)
     }
 
     private func shortStatusLabel(_ status: ProviderStatus) -> String {
