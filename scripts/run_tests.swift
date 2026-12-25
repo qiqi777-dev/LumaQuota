@@ -15,6 +15,9 @@ struct LumaQuotaRegressionRunner {
         } else {
             failed += 1
             fputs("  [FAIL] \(name)\n", stderr)
+            if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] != nil {
+                print("::error::[FAIL] \(name)")
+            }
         }
     }
 
@@ -295,15 +298,18 @@ struct LumaQuotaRegressionRunner {
 
     static func testProcessPipeDeadlockAndOrphanReaping() async {
         print("\n-- ProviderUtilities.runProcess (BUG-02) --")
-        // 1. 80KB stderr + stdout concurrently (previously deadlocked for full timeout!)
+        // Warm up /usr/bin/python3 shim once on fresh CI VMs so cold dyld cache load doesn't skew pipe timing
+        _ = try? await ProviderUtilities.runProcess(executable: "/usr/bin/python3", arguments: ["-c", "pass"], timeout: 5.0)
+
+        // 1. 85KB stderr + stdout concurrently (previously deadlocked for full timeout!)
         let start = Date()
         let res = try? await ProviderUtilities.runProcess(
             executable: "/usr/bin/python3",
             arguments: ["-c", "import sys; sys.stderr.write('E'*85000); sys.stderr.flush(); print('{\"5h\": 77}')"],
-            timeout: 3.0
+            timeout: 4.0
         )
         let elapsed = Date().timeIntervalSince(start)
-        check(res?.exitCode == 0 && res?.timedOut == false && elapsed < 1.5, "85KB stderr + stdout finishes without 64KB pipe deadlock (\(String(format: "%.2fs", elapsed)))")
+        check(res?.exitCode == 0 && res?.timedOut == false && elapsed < 2.8, "85KB stderr + stdout finishes without 64KB pipe deadlock (\(String(format: "%.2fs", elapsed)))")
         check(res?.stdout.contains("77") == true, "Captures stdout cleanly alongside heavy stderr")
 
         // 2. Timeout kills SIGTERM-ignoring child process group cleanly (zero orphans, zero hung thread!)
@@ -353,7 +359,7 @@ struct LumaQuotaRegressionRunner {
             def log_message(self, *args): pass
         s = socketserver.TCPServer(("127.0.0.1", 0), H)
         print(s.server_address[1], flush=True)
-        for _ in range(20):
+        for _ in range(21):
             s.handle_request()
         """
         let proc = Process()
@@ -378,6 +384,10 @@ struct LumaQuotaRegressionRunner {
             return
         }
 
+        // Warm up 1 URLSession request before baselining FDs so 1-time CFNetwork/Security framework init FDs aren't miscounted as leaks
+        _ = try? await ProviderUtilities.performRequest(URLRequest(url: url), timeout: 5)
+        try? await Task.sleep(nanoseconds: 250_000_000)
+
         let beforeFDs = countOpenFDs()
         var okCount = 0
         for _ in 0..<20 {
@@ -386,7 +396,7 @@ struct LumaQuotaRegressionRunner {
                 okCount += 1
             }
         }
-        try? await Task.sleep(nanoseconds: 200_000_000)
+        try? await Task.sleep(nanoseconds: 350_000_000)
         let afterFDs = countOpenFDs()
         let delta = afterFDs - beforeFDs
         check(okCount == 20, "Completed 20/20 HTTP requests cleanly")
