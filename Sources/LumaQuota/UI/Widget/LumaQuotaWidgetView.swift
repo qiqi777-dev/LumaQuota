@@ -17,13 +17,13 @@ struct LumaQuotaWidgetView: View {
     private var isOrb: Bool { store.visualMode == .compactOrb }
     private var isExpanded: Bool { store.visualMode == .expandedCard }
 
-    /// Unified velocity-continuous spring (same stiffness forward & reverse + blendDuration for silky mid-flight interruption!)
+    /// Signature Dynamic-Island elastic spring — buoyant, silky settle with gentle overshoot, identical forward & reverse for smooth interruption!
     private var morphSpring: Animation {
-        .spring(response: 0.34, dampingFraction: 0.84, blendDuration: 0.14)
+        .spring(response: 0.36, dampingFraction: 0.74, blendDuration: 0.14)
     }
 
     private var drawerSpring: Animation {
-        .spring(response: 0.28, dampingFraction: 0.82, blendDuration: 0.12)
+        .spring(response: 0.30, dampingFraction: 0.75, blendDuration: 0.12)
     }
 
     private var sliverHeight: CGFloat {
@@ -61,25 +61,25 @@ struct LumaQuotaWidgetView: View {
     /// Drawer height stays slimmer than orbDiameter with crisp vertical comfort for Chinese 3-line text across resolutions.
     private var drawerHeight: CGFloat {
         let s = store.effectiveUIScale
-        let maxAllowed = max(72 * s, store.orbDiameter - 6)
+        let maxAllowed = max(74 * s, store.orbDiameter - 4)
         switch renderedDrawerTarget {
         case .centerOverview:
             let rows = max(2, store.visibleRingSnapshots.count)
             return min(maxAllowed, (36 + CGFloat(rows) * 18.5) * s).rounded()
         case .ring, .none:
-            return min(maxAllowed, 84 * s).rounded()
+            return min(maxAllowed, 88 * s).rounded()
         }
     }
 
     private var drawerVisibleWidth: CGFloat {
-        let s = min(1.22, store.effectiveUIScale)
+        let s = min(1.18, store.effectiveUIScale)
         switch renderedDrawerTarget {
         case .centerOverview:
             let rings = store.visibleRingSnapshots
             let hasLongCode = rings.contains { store.compactRingCode(for: $0, in: rings).count > 3 }
-            return ((hasLongCode ? 182 : 172) * s).rounded()
+            return ((hasLongCode ? 174 : 164) * s).rounded()
         case .ring, .none:
-            return (168 * s).rounded()
+            return (158 * s).rounded()
         }
     }
 
@@ -88,34 +88,35 @@ struct LumaQuotaWidgetView: View {
     var body: some View {
         let dockRight = store.settings.anchorRight
         let drawerOpen = store.isDrawerOpen
+        let rightEdgeGap: CGFloat = (store.settings.edgeAutoHideEnabled && store.settings.dockedEdge == .right && !isSliver) ? 6 : 0
+        let leftEdgeGap: CGFloat = (store.settings.edgeAutoHideEnabled && store.settings.dockedEdge == .left && !isSliver) ? 6 : 0
 
         ZStack(alignment: store.anchorAlignment) {
             Color.clear
 
-            HStack(alignment: store.settings.anchorTop ? .top : .bottom, spacing: 0) {
-                if store.settings.edgeAutoHideEnabled && store.settings.dockedEdge == .left && !isSliver {
-                    // Fixed 48pt height (always <= sliver/orb height) so HStack NEVER changes height or bounces vertically on expand!
-                    Color.white.opacity(0.001)
-                        .frame(width: 6, height: 48)
-                        .onHover { onHoverOrbChanged($0) }
+            ZStack(alignment: dockRight ? .trailing : .leading) {
+                if isOrb && store.visibleRingSnapshots.count >= 2 {
+                    slidingDrawerCard(slidesLeft: dockRight, isOpen: drawerOpen, edgeGap: dockRight ? rightEdgeGap : leftEdgeGap)
+                        .zIndex(0)
                 }
 
-                ZStack(alignment: dockRight ? .trailing : .leading) {
-                    if isOrb && store.visibleRingSnapshots.count >= 2 {
-                        slidingDrawerCard(slidesLeft: dockRight, isOpen: drawerOpen)
-                            .zIndex(0)
+                // Single unified hover container covering BOTH morphingShell AND the full-height 6pt docked-edge bridge
+                // (eliminates dual-onHover fighting and bottom-half sliver ping-pong bounce!)
+                HStack(alignment: store.settings.anchorTop ? .top : .bottom, spacing: 0) {
+                    if leftEdgeGap > 0 {
+                        Color.white.opacity(0.001)
+                            .frame(width: leftEdgeGap, height: targetHeight)
                     }
 
                     morphingShell
-                        .onHover { onHoverOrbChanged($0) }
-                        .zIndex(1)
-                }
 
-                if store.settings.edgeAutoHideEnabled && store.settings.dockedEdge == .right && !isSliver {
-                    Color.white.opacity(0.001)
-                        .frame(width: 6, height: 48)
-                        .onHover { onHoverOrbChanged($0) }
+                    if rightEdgeGap > 0 {
+                        Color.white.opacity(0.001)
+                            .frame(width: rightEdgeGap, height: targetHeight)
+                    }
                 }
+                .onHover { onHoverOrbChanged($0) }
+                .zIndex(1)
             }
             .padding(shadowMargin)
         }
@@ -125,7 +126,7 @@ struct LumaQuotaWidgetView: View {
 
     // MARK: - Plan A: Behind-Orb Sliding Frosted Glass Drawer
 
-    private func slidingDrawerCard(slidesLeft: Bool, isOpen: Bool) -> some View {
+    private func slidingDrawerCard(slidesLeft: Bool, isOpen: Bool, edgeGap: CGFloat) -> some View {
         let totalWidth = drawerVisibleWidth + drawerTuckOverlap
         let shape = RoundedRectangle(cornerRadius: 17, style: .continuous)
         let accentColor: Color = {
@@ -136,7 +137,26 @@ struct LumaQuotaWidgetView: View {
             return BrandThemeColor.auroraCyan.primaryColor
         }()
 
-        let openPadding = max(0, store.orbDiameter - drawerTuckOverlap)
+        let openPadding = max(0, store.orbDiameter - drawerTuckOverlap) + edgeGap
+        let singleRingSnap: ProviderQuotaSnapshot? = {
+            if case .ring(let id) = renderedDrawerTarget,
+               let match = store.visibleRingSnapshots.first(where: { $0.id == id }) {
+                return match
+            }
+            if let lastID = store.lastVisibleSingleRingID,
+               let fallback = store.visibleRingSnapshots.first(where: { $0.id == lastID }) {
+                return fallback
+            }
+            return store.visibleRingSnapshots.first
+        }()
+        let isOverviewMode: Bool = {
+            if case .ring(let id) = renderedDrawerTarget,
+               store.visibleRingSnapshots.contains(where: { $0.id == id }) {
+                return false
+            }
+            return true
+        }()
+        let modePopSpring = Animation.spring(response: 0.26, dampingFraction: 0.74, blendDuration: 0.08)
 
         return ZStack {
             shape.fill(.regularMaterial)
@@ -161,17 +181,27 @@ struct LumaQuotaWidgetView: View {
                 )
             )
 
-            Group {
-                switch renderedDrawerTarget {
-                case .ring(let id):
-                    if let snap = store.visibleRingSnapshots.first(where: { $0.id == id }) {
-                        singleRingDrawerBody(snap)
-                    } else {
-                        overviewDrawerBody
-                    }
-                case .centerOverview, .none:
-                    overviewDrawerBody
+            // Instrument-cluster zero-ghosting content stack:
+            // - Ring <-> Ring: live numeric wheel roll + elastic bar glide + zero-smear instant text swap (.identity)
+            // - Ring <-> Overview: clean 55ms clear-out + 120ms elastic pop-in (never double-exposes both layouts!)
+            ZStack {
+                if let snap = singleRingSnap {
+                    singleRingDrawerBody(snap)
+                        .scaleEffect(isOverviewMode ? 0.95 : 1.0, anchor: .center)
+                        .animation(modePopSpring, value: isOverviewMode)
+                        .animation(isOverviewMode ? .easeOut(duration: 0.055) : .easeOut(duration: 0.12).delay(0.03)) { view in
+                            view.opacity(isOverviewMode ? 0 : 1)
+                        }
+                        .allowsHitTesting(!isOverviewMode)
                 }
+
+                overviewDrawerBody
+                    .scaleEffect(isOverviewMode ? 1.0 : 0.95, anchor: .center)
+                    .animation(modePopSpring, value: isOverviewMode)
+                    .animation(isOverviewMode ? .easeOut(duration: 0.12).delay(0.03) : .easeOut(duration: 0.055)) { view in
+                        view.opacity(isOverviewMode ? 1 : 0)
+                    }
+                    .allowsHitTesting(isOverviewMode)
             }
             .padding(.leading, slidesLeft ? 12 : (drawerTuckOverlap + 10))
             .padding(.trailing, slidesLeft ? (drawerTuckOverlap + 10) : 12)
@@ -203,13 +233,13 @@ struct LumaQuotaWidgetView: View {
         .onDisappear {
             onHoverDrawerChanged(false)
         }
-        .padding(.trailing, slidesLeft ? (isOpen ? openPadding : 14) : 0)
-        .padding(.leading, slidesLeft ? 0 : (isOpen ? openPadding : 14))
+        .padding(.trailing, slidesLeft ? (isOpen ? openPadding : (14 + edgeGap)) : 0)
+        .padding(.leading, slidesLeft ? 0 : (isOpen ? openPadding : (14 + edgeGap)))
         .scaleEffect(x: isOpen ? 1.0 : 0.48, y: isOpen ? 1.0 : 0.86, anchor: slidesLeft ? .trailing : .leading)
         .opacity(isOpen ? 1.0 : 0.0)
         .allowsHitTesting(isOpen)
         .animation(drawerSpring, value: isOpen)
-        .animation(.spring(response: 0.24, dampingFraction: 0.82, blendDuration: 0.10), value: renderedDrawerTarget)
+        .animation(.spring(response: 0.28, dampingFraction: 0.74, blendDuration: 0.10), value: renderedDrawerTarget)
     }
 
     private func singleRingDrawerBody(_ snap: ProviderQuotaSnapshot) -> some View {
@@ -226,6 +256,8 @@ struct LumaQuotaWidgetView: View {
                     .font(.system(size: store.scaledFontSize(11.5, minLowDPI: 12.0), weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
                     .lineLimit(1)
+                    .contentTransition(.identity)
+                    .transaction { $0.animation = nil }
 
                 Spacer(minLength: 2)
 
@@ -253,12 +285,16 @@ struct LumaQuotaWidgetView: View {
                         Text(fh.label)
                             .font(.system(size: store.scaledFontSize(10.0, minLowDPI: 10.5), weight: .semibold, design: .rounded))
                             .foregroundStyle(palette.primaryColor)
+                            .contentTransition(.identity)
+                            .transaction { $0.animation = nil }
                         Spacer(minLength: 2)
                         if let r = ResetTimeFormatter.format(date: fh.resetDate, rawText: fh.resetText, compact: true, now: store.now) {
                             Text(r)
                                 .font(.system(size: store.scaledFontSize(9.5, minLowDPI: 10.5), weight: .medium, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(.white.opacity(0.68))
+                                .contentTransition(.identity)
+                                .transaction { $0.animation = nil }
                         }
                     } else if let wk = snap.weekly {
                         Text(wk.percentText)
@@ -269,14 +305,28 @@ struct LumaQuotaWidgetView: View {
                         Text(wk.label)
                             .font(.system(size: store.scaledFontSize(10.0, minLowDPI: 10.5), weight: .semibold, design: .rounded))
                             .foregroundStyle(palette.primaryColor)
+                            .contentTransition(.identity)
+                            .transaction { $0.animation = nil }
                         Spacer(minLength: 2)
                         if let r = ResetTimeFormatter.format(date: wk.resetDate, rawText: wk.resetText, compact: true, now: store.now) {
                             Text(r)
                                 .font(.system(size: store.scaledFontSize(9.5, minLowDPI: 10.5), weight: .medium, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(.white.opacity(0.68))
+                                .contentTransition(.identity)
+                                .transaction { $0.animation = nil }
                         }
                     }
+                }
+
+                if let fh = snap.fiveHour ?? snap.weekly {
+                    drawerMiniDualBar(
+                        fiveHourFraction: snap.fiveHour?.clampedFraction ?? fh.clampedFraction,
+                        weeklyFraction: (snap.fiveHour != nil ? snap.weekly?.clampedFraction : nil),
+                        palette: palette,
+                        height: 3.5
+                    )
+                    .padding(.vertical, 1)
                 }
 
                 if let wk = snap.weekly, snap.fiveHour != nil {
@@ -295,6 +345,8 @@ struct LumaQuotaWidgetView: View {
                                 .font(.system(size: store.scaledFontSize(9.2, minLowDPI: 10.0), weight: .medium, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(.white.opacity(0.62))
+                                .contentTransition(.identity)
+                                .transaction { $0.animation = nil }
                         }
                     }
                 }
@@ -303,14 +355,46 @@ struct LumaQuotaWidgetView: View {
                     .font(.system(size: store.scaledFontSize(10.5, minLowDPI: 11.0), weight: .medium))
                     .foregroundStyle(.white.opacity(0.75))
                     .lineLimit(2)
+                    .contentTransition(.identity)
+                    .transaction { $0.animation = nil }
             }
         }
+    }
+
+    private func drawerMiniDualBar(
+        fiveHourFraction: Double,
+        weeklyFraction: Double?,
+        palette: RingColorPalette,
+        height: CGFloat
+    ) -> some View {
+        let fhClamped = min(1.0, max(0.0, fiveHourFraction))
+        let wkClamped = weeklyFraction.map { min(1.0, max(0.0, $0)) }
+        let barSpring = Animation.spring(response: 0.34, dampingFraction: 0.72, blendDuration: 0.10)
+        return GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.white.opacity(0.12))
+                if let wk = wkClamped, wk > 0.01 {
+                    Capsule()
+                        .fill(palette.weeklyTintColor.opacity(0.42))
+                        .frame(width: max(3, geo.size.width * CGFloat(wk)))
+                        .animation(barSpring, value: wk)
+                }
+                if fhClamped > 0.01 {
+                    Capsule()
+                        .fill(palette.primaryColor)
+                        .frame(width: max(3, geo.size.width * CGFloat(fhClamped)))
+                        .animation(barSpring, value: fhClamped)
+                }
+            }
+        }
+        .frame(height: height)
     }
 
     private var overviewDrawerBody: some View {
         let rings = store.visibleRingSnapshots
         let hasLongCode = rings.contains { store.compactRingCode(for: $0, in: rings).count > 3 }
-        let codeColWidth: CGFloat = ((hasLongCode ? 42 : 30) * min(1.22, store.effectiveUIScale)).rounded()
+        let codeColWidth: CGFloat = ((hasLongCode ? 38 : 27) * min(1.18, store.effectiveUIScale)).rounded()
 
         return VStack(alignment: .leading, spacing: 3.5) {
             HStack(spacing: 4) {
@@ -347,28 +431,38 @@ struct LumaQuotaWidgetView: View {
                         .fill(palette.primaryColor)
                         .frame(width: 5, height: 5)
                     Text(code)
-                        .font(.system(size: store.scaledFontSize(9.8, minLowDPI: 10.5), weight: .bold, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.90))
+                        .font(.system(size: store.scaledFontSize(9.5, minLowDPI: 10.2), weight: .bold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.92))
                         .frame(width: codeColWidth, alignment: .leading)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.82)
-                    Spacer(minLength: 2)
+                        .minimumScaleFactor(0.80)
+                        .contentTransition(.identity)
+                        .transaction { $0.animation = nil }
+
                     if snap.status.isReady {
+                        drawerMiniDualBar(
+                            fiveHourFraction: snap.fiveHour?.clampedFraction ?? snap.weekly?.clampedFraction ?? 0,
+                            weeklyFraction: snap.fiveHour != nil ? snap.weekly?.clampedFraction : nil,
+                            palette: palette,
+                            height: 3.5
+                        )
                         Text(snap.fiveHour?.percentText ?? "\(Int(min(100, max(0, snap.headlinePercent)).rounded()))%")
-                            .font(.system(size: store.scaledFontSize(10.8, minLowDPI: 11.5), weight: .bold, design: .rounded))
+                            .font(.system(size: store.scaledFontSize(10.4, minLowDPI: 11.0), weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .foregroundStyle(.white)
                             .contentTransition(.numericText())
+                            .frame(width: (28 * min(1.18, store.effectiveUIScale)).rounded(), alignment: .trailing)
                         if let wk = snap.weekly {
                             Text("周\(wk.percentText)")
-                                .font(.system(size: store.scaledFontSize(9.2, minLowDPI: 10.0), weight: .medium, design: .rounded))
+                                .font(.system(size: store.scaledFontSize(8.8, minLowDPI: 9.5), weight: .medium, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(.white.opacity(0.68))
                                 .contentTransition(.numericText())
-                                .frame(width: (36 * min(1.22, store.effectiveUIScale)).rounded(), alignment: .trailing)
+                                .frame(width: (32 * min(1.18, store.effectiveUIScale)).rounded(), alignment: .trailing)
                                 .lineLimit(1)
                         }
                     } else {
+                        Spacer(minLength: 2)
                         Text("--")
                             .font(.system(size: store.scaledFontSize(10.0, minLowDPI: 10.5)))
                             .foregroundStyle(.white.opacity(0.58))
@@ -427,32 +521,37 @@ struct LumaQuotaWidgetView: View {
                 )
             )
 
-            // Layer A: Edge Sliver (crisp phased opacity — fast exit, clean entrance, ZERO blurry dissolve!)
+            // Layer A: Edge Sliver — inner colored bars stretch & bounce with the glass pill
             edgeSliverContent
                 .frame(width: 14, height: sliverHeight)
-                .scaleEffect(isSliver ? 1.0 : 0.78, anchor: store.anchorUnitPoint)
-                .animation(morphSpring, value: store.visualMode)
-                .opacity(isSliver ? 1 : 0)
-                .animation(isSliver ? .easeOut(duration: 0.14).delay(0.04) : .easeOut(duration: 0.08), value: isSliver)
+                .scaleEffect(x: isSliver ? 1.0 : 0.45, y: isSliver ? 1.0 : 0.85, anchor: store.anchorUnitPoint)
+                .animation(isSliver ? .easeOut(duration: 0.17) : .easeInOut(duration: 0.11)) { view in
+                    view.opacity(isSliver ? 1 : 0)
+                }
                 .allowsHitTesting(isSliver)
 
-            // Layer B: Concentric Orb (razor-sharp vectors, ZERO Gaussian blur!)
+            // Layer B: Concentric Orb — stretches out of sliver (0.34x0.64 -> 1.0) & bounces into circle in lockstep with the glass backdrop!
             compactOrbContent
                 .frame(width: store.orbDiameter, height: store.orbDiameter)
-                .scaleEffect(isOrb ? 1.0 : (isExpanded ? 1.05 : 0.78), anchor: store.anchorUnitPoint)
-                .animation(morphSpring, value: store.visualMode)
-                .opacity(isOrb ? 1 : 0)
-                .animation(isOrb ? .easeOut(duration: 0.15).delay(0.04) : .easeOut(duration: 0.08), value: isOrb)
+                .scaleEffect(
+                    x: isOrb ? 1.0 : (isExpanded ? 1.14 : 0.34),
+                    y: isOrb ? 1.0 : (isExpanded ? 1.14 : 0.64),
+                    anchor: store.anchorUnitPoint
+                )
+                .animation(isOrb ? .easeOut(duration: 0.18) : .easeInOut(duration: 0.11)) { view in
+                    view.opacity(isOrb ? 1 : 0)
+                }
                 .allowsHitTesting(isOrb)
 
-            // Layer C: Expanded Multi-Platform Card (stays pre-mounted for zero pop-in jump, razor-sharp reveal without blur!)
+            // Layer C: Expanded Multi-Platform Card — rides the glass shell's elastic bounce with subtle scale + directional lift
             expandedCardContent
                 .frame(width: store.expandedCardWidth)
                 .fixedSize(horizontal: false, vertical: true)
-                .scaleEffect(isExpanded ? 1.0 : 0.93, anchor: store.anchorUnitPoint)
-                .animation(morphSpring, value: store.visualMode)
-                .opacity(isExpanded ? 1 : 0)
-                .animation(isExpanded ? .easeOut(duration: 0.16).delay(0.05) : .easeOut(duration: 0.08), value: isExpanded)
+                .scaleEffect(isExpanded ? 1.0 : 0.88, anchor: store.anchorUnitPoint)
+                .offset(y: isExpanded ? 0 : (store.settings.anchorTop ? -6 : 6))
+                .animation(isExpanded ? .easeOut(duration: 0.18) : .easeInOut(duration: 0.11)) { view in
+                    view.opacity(isExpanded ? 1 : 0)
+                }
                 .allowsHitTesting(isExpanded)
         }
         .frame(width: targetWidth, height: targetHeight, alignment: store.anchorAlignment)
@@ -499,18 +598,31 @@ struct LumaQuotaWidgetView: View {
                 .allowsHitTesting(false)
             }
         }
-        .animation(morphSpring, value: store.visualMode)
-        .animation(.spring(response: 0.34, dampingFraction: 0.84, blendDuration: 0.12), value: store.orbDiameter)
-        .animation(.spring(response: 0.30, dampingFraction: 0.86, blendDuration: 0.10), value: store.expandedCardSize.height)
-        .scaleEffect(isOrb && store.isHoveringOrb && !store.isDragging && store.visibleRingSnapshots.count == 1 ? 1.032 : 1.0, anchor: store.anchorUnitPoint)
-        .animation(.spring(response: 0.24, dampingFraction: 0.76, blendDuration: 0.10), value: isOrb && store.isHoveringOrb && !store.isDragging && store.visibleRingSnapshots.count == 1)
+        .scaleEffect(isOrb && store.isHoveringOrb && !store.isDragging && store.visibleRingSnapshots.count == 1 ? 1.045 : 1.0, anchor: store.anchorUnitPoint)
         .contentShape(shape)
+        .animation(morphSpring, value: store.visualMode)
+        .animation(.spring(response: 0.34, dampingFraction: 0.78, blendDuration: 0.12), value: store.orbDiameter)
+        .animation(.spring(response: 0.30, dampingFraction: 0.82, blendDuration: 0.10), value: store.expandedCardSize.height)
+        .animation(.spring(response: 0.28, dampingFraction: 0.62, blendDuration: 0.10), value: store.isHoveringOrb)
         .contextMenu {
             Button(isExpanded ? "收起为同心圆" : "展开额度详情") {
                 onToggleExpanded()
             }
             Button("立即刷新全部平台") { onRefresh() }
             Divider()
+            Menu("多环圆心显示") {
+                ForEach(OrbCenterDisplayMode.allCases) { mode in
+                    Button {
+                        store.updateSettings { $0.orbCenterDisplayMode = mode }
+                    } label: {
+                        if store.settings.orbCenterDisplayMode == mode {
+                            Label(mode.rawValue, systemImage: "checkmark")
+                        } else {
+                            Text(mode.rawValue)
+                        }
+                    }
+                }
+            }
             Button(store.settings.edgeAutoHideEnabled ? "关闭贴边自动隐藏" : "开启贴边自动隐藏") {
                 store.updateSettings { $0.edgeAutoHideEnabled.toggle() }
             }
@@ -558,14 +670,18 @@ struct LumaQuotaWidgetView: View {
                                 Capsule()
                                     .fill(barColor.opacity(0.36))
                                     .frame(width: 4.5, height: max(3.5, segmentHeight * weeklyFrac))
-                                    .animation(.spring(response: 0.46, dampingFraction: 0.86), value: weeklyFrac)
+                                    .scaleEffect(y: isSliver ? 1.0 : 0.45, anchor: .bottom)
+                                    .animation(.spring(response: 0.40, dampingFraction: 0.68), value: isSliver)
+                                    .animation(.spring(response: 0.46, dampingFraction: 0.80), value: weeklyFrac)
                             }
 
                             Capsule()
                                 .fill(barColor)
                                 .frame(width: 4.5, height: max(3.5, segmentHeight * fiveHourFrac))
                                 .shadow(color: barColor.opacity(isFlashing ? 0.95 : 0.72), radius: isFlashing ? 4.0 : 2.5)
-                                .animation(.spring(response: 0.46, dampingFraction: 0.86), value: fiveHourFrac)
+                                .scaleEffect(y: isSliver ? 1.0 : 0.45, anchor: .bottom)
+                                .animation(.spring(response: 0.40, dampingFraction: 0.68), value: isSliver)
+                                .animation(.spring(response: 0.46, dampingFraction: 0.80), value: fiveHourFrac)
                         }
                     }
                 }
@@ -586,6 +702,7 @@ struct LumaQuotaWidgetView: View {
             store: store,
             snapshots: rings,
             diameter: store.orbDiameter,
+            isActiveOrb: isOrb,
             onHoverTargetChanged: onHoverTargetChanged
         )
         .onTapGesture {
@@ -793,6 +910,7 @@ struct LumaQuotaWidgetView: View {
                     isLowMonitoredAlert: store.isBelowUserThreshold(snap),
                     isLowUnmonitored: false,
                     isSorting: store.isSortingExpanded,
+                    isExpandedVisible: isExpanded,
                     canMoveUp: idx > 0,
                     canMoveDown: idx < pinned.count - 1,
                     onTogglePin: { _ = store.toggleRingPin(id: snap.id) },
@@ -902,6 +1020,7 @@ private struct ProviderDetailCardRow: View {
     let isLowMonitoredAlert: Bool
     let isLowUnmonitored: Bool
     let isSorting: Bool
+    var isExpandedVisible: Bool = true
     let canMoveUp: Bool
     let canMoveDown: Bool
     let onTogglePin: () -> Void
@@ -1089,7 +1208,8 @@ private struct ProviderDetailCardRow: View {
                         color: palette.primaryColor,
                         opacity: 1.0,
                         fontScale: fontScale,
-                        isLowDPI: isLowDPI
+                        isLowDPI: isLowDPI,
+                        isExpandedVisible: isExpandedVisible
                     )
                 }
                 if let wk = snapshot.weekly {
@@ -1100,7 +1220,8 @@ private struct ProviderDetailCardRow: View {
                         color: palette.weeklyTintColor,
                         opacity: 0.48,
                         fontScale: fontScale,
-                        isLowDPI: isLowDPI
+                        isLowDPI: isLowDPI,
+                        isExpandedVisible: isExpandedVisible
                     )
                 }
                 if let subLine = subLineText {
@@ -1152,6 +1273,7 @@ private struct QuotaLinearBarRow: View {
     let opacity: Double
     var fontScale: CGFloat = 1.0
     var isLowDPI: Bool = false
+    var isExpandedVisible: Bool = true
 
     private func fs(_ base: CGFloat, minLowDPI: CGFloat) -> CGFloat {
         let scaled = base * fontScale
@@ -1161,12 +1283,12 @@ private struct QuotaLinearBarRow: View {
 
     var body: some View {
         let clamped = min(100, max(0, percent))
-        let wScale = min(1.22, fontScale)
-        HStack(spacing: 6) {
+        let wScale = min(1.18, fontScale)
+        HStack(spacing: 5) {
             Text(label)
                 .font(.system(size: fs(9.5, minLowDPI: 10.5), weight: .bold, design: .rounded))
                 .foregroundStyle(.white.opacity(0.76))
-                .frame(width: (20 * wScale).rounded(), alignment: .leading)
+                .frame(width: (19 * wScale).rounded(), alignment: .leading)
 
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
@@ -1175,24 +1297,26 @@ private struct QuotaLinearBarRow: View {
                     Capsule()
                         .fill(color.opacity(opacity))
                         .frame(width: max(3, geo.size.width * CGFloat(clamped / 100.0)))
-                        .animation(.spring(response: 0.44, dampingFraction: 0.86), value: clamped)
+                        .scaleEffect(x: isExpandedVisible ? 1.0 : 0.55, y: 1.0, anchor: .leading)
+                        .animation(.spring(response: 0.42, dampingFraction: 0.68), value: isExpandedVisible)
+                        .animation(.spring(response: 0.44, dampingFraction: 0.80), value: clamped)
                 }
             }
-            .frame(height: 5.2)
+            .frame(height: 5.8)
 
             Text("\(Int(clamped.rounded()))%")
                 .font(.system(size: fs(10.5, minLowDPI: 11.0), weight: .bold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(.white.opacity(opacity > 0.7 ? 0.98 : 0.86))
                 .contentTransition(.numericText())
-                .frame(width: (32 * wScale).rounded(), alignment: .trailing)
+                .frame(width: (30 * wScale).rounded(), alignment: .trailing)
 
             if let resetText {
                 Text(resetText)
-                    .font(.system(size: fs(9.2, minLowDPI: 10.0), weight: .medium, design: .rounded))
+                    .font(.system(size: fs(9.0, minLowDPI: 9.8), weight: .medium, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(.white.opacity(0.66))
-                    .frame(width: (36 * wScale).rounded(), alignment: .trailing)
+                    .foregroundStyle(.white.opacity(0.64))
+                    .frame(width: (34 * wScale).rounded(), alignment: .trailing)
                     .lineLimit(1)
             }
         }

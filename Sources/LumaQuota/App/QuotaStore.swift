@@ -32,6 +32,7 @@ final class QuotaStore: ObservableObject {
     @Published var orbHoverTarget: OrbHoverTarget = .none
     @Published var activeDrawerTarget: OrbHoverTarget = .none
     @Published var lastVisibleDrawerTarget: OrbHoverTarget = .centerOverview
+    @Published var lastVisibleSingleRingID: String? = nil
     @Published var isHoveringOrb: Bool = false
     @Published var isHoveringDrawer: Bool = false
     @Published var isMenuBarPopoverOpen: Bool = false
@@ -282,7 +283,7 @@ final class QuotaStore: ObservableObject {
     }
 
     var expandedCardWidth: CGFloat {
-        (312.0 * min(1.22, effectiveUIScale)).rounded()
+        (292.0 * min(1.18, effectiveUIScale)).rounded()
     }
 
     /// Sleek Apple-Watch-proportioned growing diameter: 1 = 88pt, 2 = 94pt, 3 = 104pt, 4 = 114pt (scaled cleanly by resolution).
@@ -322,7 +323,10 @@ final class QuotaStore: ObservableObject {
     }
 
     var isAnyCountdownVisible: Bool {
-        visualMode == .expandedCard || isDrawerOpen || isMenuBarPopoverOpen
+        let multiRingLiveCenter = visualMode == .compactOrb
+            && visibleRingSnapshots.count >= 2
+            && (settings.orbCenterDisplayMode == .clock || settings.orbCenterDisplayMode == .soonestReset)
+        return visualMode == .expandedCard || isDrawerOpen || isMenuBarPopoverOpen || multiRingLiveCenter
     }
 
     var unacknowledgedAlertIDs: Set<String> {

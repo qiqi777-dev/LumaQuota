@@ -247,10 +247,15 @@ struct LumaQuotaRegressionRunner {
         check(QuotaStore.recommendedAutoScale(logicalSize: CGSize(width: 2560, height: 1440), backingScale: 2.0) == 1.10, "Large 1440p logical display gets 1.10x auto scale")
         check(QuotaStore.recommendedAutoScale(logicalSize: CGSize(width: 3840, height: 2160), backingScale: 1.0) == 1.18, "Large 4K logical display gets 1.18x auto scale")
 
-        // 7. Forward-compatible decoding for legacy LumaQuotaSettings without uiScaleMode/accountAlias
+        // 7. Forward-compatible decoding for legacy LumaQuotaSettings without uiScaleMode/orbCenterDisplayMode/accountAlias
         let legacySettingsJSON = #"{"maxConcentricRings":3,"providers":[{"id":"claude","kind":"claude","name":"Claude"}]}"#.data(using: .utf8)!
         let decodedSettings = try? JSONDecoder().decode(LumaQuotaSettings.self, from: legacySettingsJSON)
-        check(decodedSettings?.uiScaleMode == .auto && decodedSettings?.providers.first?.accountAlias == "", "Legacy settings JSON decodes cleanly with default uiScaleMode & accountAlias")
+        check(
+            decodedSettings?.uiScaleMode == .auto
+                && decodedSettings?.orbCenterDisplayMode == .lowestQuota
+                && decodedSettings?.providers.first?.accountAlias == "",
+            "Legacy settings JSON decodes cleanly with default uiScaleMode, orbCenterDisplayMode & accountAlias"
+        )
     }
 
     static func testSettingsCompatibility() {

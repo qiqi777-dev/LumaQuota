@@ -69,6 +69,9 @@ fn default_threshold() -> u32 {
 fn default_ui_scale_mode() -> String {
     "auto".into()
 }
+fn default_orb_center_mode() -> String {
+    "lowestQuota".into()
+}
 
 pub fn normalize_dir_path(raw: &str) -> String {
     let mut trimmed = raw.trim().to_string();
@@ -189,6 +192,8 @@ pub struct LumaQuotaSettings {
     pub always_on_top: bool,
     #[serde(default = "default_ui_scale_mode")]
     pub ui_scale_mode: String,
+    #[serde(default = "default_orb_center_mode")]
+    pub orb_center_display_mode: String,
     #[serde(default = "default_true")]
     pub quota_alert_enabled: bool,
     #[serde(default = "default_threshold")]
@@ -216,6 +221,7 @@ impl Default for LumaQuotaSettings {
             hide_unconfigured_rings: true,
             always_on_top: true,
             ui_scale_mode: default_ui_scale_mode(),
+            orb_center_display_mode: default_orb_center_mode(),
             quota_alert_enabled: true,
             weekly_alert_threshold: 20,
             five_hour_alert_threshold: 20,

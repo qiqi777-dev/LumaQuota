@@ -30,6 +30,16 @@ enum UIScaleMode: String, Codable, CaseIterable, Identifiable, Equatable, Sendab
     }
 }
 
+enum OrbCenterDisplayMode: String, Codable, CaseIterable, Identifiable, Equatable, Sendable {
+    case lowestQuota = "最低额度"
+    case soonestReset = "最快倒计时"
+    case clock = "桌面时钟"
+    case brandBadge = "品牌徽章"
+    case minimalDot = "极简留白"
+
+    var id: String { rawValue }
+}
+
 struct LumaQuotaSettings: Codable, Equatable {
     var providers: [ProviderConfig] = ProviderConfig.defaultProviders
     /// Visual cap on simultaneous concentric rings (default 4, range 1...4). Extra enabled providers appear in Expanded Card.
@@ -45,6 +55,8 @@ struct LumaQuotaSettings: Codable, Equatable {
     var launchAtLogin: Bool = false
     /// Adaptive multi-resolution scale mode to ensure crisp legible fonts across 1x/Retina/4K/5K/small screens.
     var uiScaleMode: UIScaleMode = .auto
+    /// What to display inside the center hole of a 2–4 ring orb (switchable anytime from Settings or right-click menu).
+    var orbCenterDisplayMode: OrbCenterDisplayMode = .lowestQuota
 
     // Quota Low-Remaining Alert Settings
     var quotaAlertEnabled: Bool = true
@@ -64,7 +76,7 @@ struct LumaQuotaSettings: Codable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case providers, maxConcentricRings, edgeAutoHideEnabled, hideUnconfiguredRings
-        case alwaysOnTop, showMenuBarSummary, launchAtLogin, uiScaleMode
+        case alwaysOnTop, showMenuBarSummary, launchAtLogin, uiScaleMode, orbCenterDisplayMode
         case quotaAlertEnabled, weeklyAlertThreshold, fiveHourAlertThreshold
         case anchorX, anchorY, anchorRight, anchorTop, dockedEdge
     }
@@ -81,6 +93,7 @@ struct LumaQuotaSettings: Codable, Equatable {
         self.showMenuBarSummary = try c.decodeIfPresent(Bool.self, forKey: .showMenuBarSummary) ?? d.showMenuBarSummary
         self.launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? d.launchAtLogin
         self.uiScaleMode = try c.decodeIfPresent(UIScaleMode.self, forKey: .uiScaleMode) ?? d.uiScaleMode
+        self.orbCenterDisplayMode = try c.decodeIfPresent(OrbCenterDisplayMode.self, forKey: .orbCenterDisplayMode) ?? d.orbCenterDisplayMode
         self.quotaAlertEnabled = try c.decodeIfPresent(Bool.self, forKey: .quotaAlertEnabled) ?? d.quotaAlertEnabled
         self.weeklyAlertThreshold = try c.decodeIfPresent(Int.self, forKey: .weeklyAlertThreshold) ?? d.weeklyAlertThreshold
         self.fiveHourAlertThreshold = try c.decodeIfPresent(Int.self, forKey: .fiveHourAlertThreshold) ?? d.fiveHourAlertThreshold

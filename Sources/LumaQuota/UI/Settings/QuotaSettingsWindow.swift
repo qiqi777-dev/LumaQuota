@@ -806,6 +806,29 @@ private struct QuotaSettingsRootView: View {
 
     // MARK: - Tab 2: Appearance & Alerts
 
+    private var orbCenterDisplayRow: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("多环圆心显示内容")
+                    .font(.system(size: 12.5, weight: .semibold))
+                Text("2~4 环模式下圆心区域可自由切换：最低额度（扫环联动）、最快倒计时、桌面时钟、品牌微光徽章或极简留白；右键圆球亦可快速切换。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 12)
+            Picker("", selection: Binding(
+                get: { store.settings.orbCenterDisplayMode },
+                set: { val in store.updateSettings { $0.orbCenterDisplayMode = val } }
+            )) {
+                ForEach(OrbCenterDisplayMode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }
+            .labelsHidden()
+            .frame(width: 120)
+        }
+    }
+
     private var appearanceTabView: some View {
         VStack(alignment: .leading, spacing: 14) {
             settingsSection("同心圆视觉参数") {
@@ -830,6 +853,10 @@ private struct QuotaSettingsRootView: View {
                     .pickerStyle(.segmented)
                     .fixedSize()
                 }
+
+                Divider()
+
+                orbCenterDisplayRow
 
                 Divider()
 

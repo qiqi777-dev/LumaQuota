@@ -10,6 +10,7 @@ struct ConcentricQuotaRingsView: View {
     @ObservedObject var store: QuotaStore
     let snapshots: [ProviderQuotaSnapshot]
     let diameter: CGFloat
+    var isActiveOrb: Bool = true
     let onHoverTargetChanged: (OrbHoverTarget) -> Void
 
     private var metrics: [RingTrackMetric] {
@@ -84,10 +85,11 @@ struct ConcentricQuotaRingsView: View {
                         )
                     }
                     .opacity(isAlertFlashing ? 1.0 : baseOpacity)
-                    .scaleEffect(isThisHovered ? 1.022 : 1.0)
-                    .animation(.spring(response: 0.22, dampingFraction: 0.80, blendDuration: 0.10), value: activeRingID)
-                    .animation(.spring(response: 0.34, dampingFraction: 0.84, blendDuration: 0.12), value: metric.radius)
-                    .animation(.spring(response: 0.34, dampingFraction: 0.84, blendDuration: 0.12), value: diameter)
+                    .scaleEffect(isThisHovered ? 1.028 : (isActiveOrb ? 1.0 : 0.78))
+                    .animation(.spring(response: 0.24, dampingFraction: 0.70, blendDuration: 0.10), value: activeRingID)
+                    .animation(.spring(response: 0.40, dampingFraction: 0.65, blendDuration: 0.12), value: isActiveOrb)
+                    .animation(.spring(response: 0.34, dampingFraction: 0.76, blendDuration: 0.12), value: metric.radius)
+                    .animation(.spring(response: 0.34, dampingFraction: 0.76, blendDuration: 0.12), value: diameter)
                 }
             }
 
@@ -206,33 +208,342 @@ struct ConcentricQuotaRingsView: View {
         }
     }
 
+    private static let clockFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
     @ViewBuilder
     private func multiRingJewelCenter(isCenterHovered: Bool) -> some View {
-        let hasLowAlert = store.hasUnacknowledgedAlert || snapshots.contains { store.isBelowUserThreshold($0) }
+        let hole = innerHoleRadius * 2.0
+        let mode = store.settings.orbCenterDisplayMode
+        let hoveredSnap: ProviderQuotaSnapshot? = store.hoveredRingProviderID.flatMap { id in
+            snapshots.first { $0.id == id }
+        }
+
         ZStack {
             if isCenterHovered {
                 Circle()
-                    .fill(Color.white.opacity(0.12))
-                    .frame(width: min(22, innerHoleRadius * 1.45), height: min(22, innerHoleRadius * 1.45))
-                Image(systemName: "square.grid.2x2.fill")
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .transition(.opacity.combined(with: .scale(scale: 0.78)))
-            } else if hasLowAlert {
-                PureGPUBreathingView(isActive: store.hasUnacknowledgedAlert, minOpacity: 0.32, maxOpacity: 1.0) {
-                    Circle()
-                        .fill(Color(red: 1.0, green: 0.30, blue: 0.38))
-                        .frame(width: store.hasUnacknowledgedAlert ? 6.2 : 5.0, height: store.hasUnacknowledgedAlert ? 6.2 : 5.0)
-                        .shadow(color: Color(red: 1.0, green: 0.25, blue: 0.35).opacity(0.88), radius: store.hasUnacknowledgedAlert ? 4.8 : 2.5)
-                }
-            } else {
-                // Pure minimal dark-glass center glint
-                Circle()
                     .fill(Color.white.opacity(0.14))
-                    .frame(width: 3.5, height: 3.5)
+                    .frame(width: min(24, innerHoleRadius * 1.45), height: min(24, innerHoleRadius * 1.45))
+                Image(systemName: "square.grid.2x2.fill")
+                    .font(.system(size: 9.0, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.90))
+                    .transition(.opacity.combined(with: .scale(scale: 0.78)))
+            } else {
+                switch mode {
+                case .lowestQuota:
+                    centerQuotaComplication(hoveredSnap: hoveredSnap, hole: hole)
+                case .soonestReset:
+                    centerSoonestResetComplication(hoveredSnap: hoveredSnap, hole: hole)
+                case .clock:
+                    centerClockComplication(hoveredSnap: hoveredSnap, hole: hole)
+                case .brandBadge:
+                    centerBrandBadgeComplication(hoveredSnap: hoveredSnap, hole: hole)
+                case .minimalDot:
+                    centerMinimalDotComplication(hoveredSnap: hoveredSnap)
+                }
             }
         }
-        .animation(.spring(response: 0.24, dampingFraction: 0.8), value: isCenterHovered)
+        .animation(.spring(response: 0.24, dampingFraction: 0.78), value: isCenterHovered)
+        .animation(.spring(response: 0.26, dampingFraction: 0.76), value: mode)
+    }
+
+    private var lowestReadyRingSnapshot: ProviderQuotaSnapshot? {
+        let ready = snapshots.filter { $0.status.isReady }
+        return ready.min { $0.headlinePercent < $1.headlinePercent } ?? snapshots.first
+    }
+
+    private func soonestResetEntry(preferred: ProviderQuotaSnapshot?) -> (snap: ProviderQuotaSnapshot, text: String)? {
+        let pool = preferred.map { [$0] } ?? snapshots.filter { $0.status.isReady }
+        var bestDated: (ProviderQuotaSnapshot, Date, String)? = nil
+        var fallbackRaw: (ProviderQuotaSnapshot, String)? = nil
+
+        for snap in pool where snap.status.isReady {
+            let windows = [snap.fiveHour, snap.weekly].compactMap { $0 }
+            for w in windows {
+                if let d = w.resetDate, d > store.now,
+                   let text = ResetTimeFormatter.format(date: d, rawText: w.resetText, compact: true, now: store.now) {
+                    if bestDated == nil || d < bestDated!.1 {
+                        bestDated = (snap, d, text)
+                    }
+                } else if fallbackRaw == nil,
+                          let text = ResetTimeFormatter.format(date: w.resetDate, rawText: w.resetText, compact: true, now: store.now) {
+                    fallbackRaw = (snap, text)
+                }
+            }
+        }
+        if let bestDated { return (bestDated.0, bestDated.2) }
+        return fallbackRaw
+    }
+
+    @ViewBuilder
+    private func centerQuotaComplication(hoveredSnap: ProviderQuotaSnapshot?, hole: CGFloat) -> some View {
+        if let target = hoveredSnap ?? lowestReadyRingSnapshot {
+            let palette = store.resolvedPalette(for: target)
+            let isFlashing = store.isActivelyFlashing(providerID: target.id)
+            let isLow = store.isBelowUserThreshold(target)
+            let alertRed = Color(red: 1.0, green: 0.36, blue: 0.42)
+            let code = store.compactRingCode(for: target, in: snapshots)
+            let spacious = hole >= 42
+            let pctSize: CGFloat = spacious ? 13.5 : (hole >= 36 ? 11.5 : 10.2)
+            let numColor: Color = (isFlashing || isLow) ? alertRed : .white
+            let subReset: String? = target.fiveHour.flatMap {
+                ResetTimeFormatter.format(date: $0.resetDate, rawText: $0.resetText, compact: true, now: store.now)
+            } ?? target.weekly.flatMap {
+                ResetTimeFormatter.format(date: $0.resetDate, rawText: $0.resetText, compact: true, now: store.now)
+            }
+
+            ZStack {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [(isFlashing ? alertRed : palette.primaryColor).opacity(hoveredSnap != nil ? 0.16 : 0.08), Color.clear],
+                            center: .center,
+                            startRadius: 2,
+                            endRadius: innerHoleRadius
+                        )
+                    )
+
+                VStack(spacing: spacious ? 0.5 : 0) {
+                    if hole >= 35 {
+                        Text(code)
+                            .font(.system(size: spacious ? 7.6 : 6.8, weight: .bold, design: .rounded))
+                            .foregroundStyle(palette.primaryColor.opacity(0.95))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .contentTransition(.identity)
+                            .transaction { $0.animation = nil }
+                    }
+
+                    if target.status.isReady {
+                        PureGPUBreathingView(isActive: isFlashing, minOpacity: 0.45, maxOpacity: 1.0) {
+                            Text("\(Int(target.headlinePercent.rounded()))%")
+                                .font(.system(size: pctSize, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(numColor)
+                                .contentTransition(.numericText())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                        }
+                    } else {
+                        Text("--")
+                            .font(.system(size: pctSize, weight: .bold, design: .rounded))
+                            .foregroundStyle(Color.white.opacity(0.60))
+                    }
+
+                    if spacious {
+                        let subLabel = hoveredSnap != nil ? (subReset ?? "当前") : (subReset ?? "最低")
+                        Text(subLabel)
+                            .font(.system(size: 7.2, weight: .medium, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(Color.white.opacity(0.56))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .contentTransition(.identity)
+                            .transaction { $0.animation = nil }
+                    }
+                }
+                .padding(.horizontal, 2)
+            }
+        } else {
+            centerMinimalDotComplication(hoveredSnap: nil)
+        }
+    }
+
+    @ViewBuilder
+    private func centerSoonestResetComplication(hoveredSnap: ProviderQuotaSnapshot?, hole: CGFloat) -> some View {
+        if let entry = soonestResetEntry(preferred: hoveredSnap) {
+            let palette = store.resolvedPalette(for: entry.snap)
+            let isFlashing = store.isActivelyFlashing(providerID: entry.snap.id)
+            let alertRed = Color(red: 1.0, green: 0.36, blue: 0.42)
+            let code = store.compactRingCode(for: entry.snap, in: snapshots)
+            let spacious = hole >= 42
+
+            ZStack {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [(isFlashing ? alertRed : palette.primaryColor).opacity(0.11), Color.clear],
+                            center: .center,
+                            startRadius: 2,
+                            endRadius: innerHoleRadius
+                        )
+                    )
+
+                VStack(spacing: spacious ? 1.0 : 0.5) {
+                    HStack(spacing: 2.5) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: spacious ? 6.5 : 5.8, weight: .bold))
+                            .foregroundStyle(palette.primaryColor)
+                        if spacious {
+                            Text(code)
+                                .font(.system(size: 7.2, weight: .bold, design: .rounded))
+                                .foregroundStyle(palette.primaryColor.opacity(0.95))
+                                .lineLimit(1)
+                                .contentTransition(.identity)
+                                .transaction { $0.animation = nil }
+                        }
+                    }
+
+                    Text(entry.text)
+                        .font(.system(size: spacious ? 10.6 : 9.2, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(isFlashing ? alertRed : Color.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.70)
+                        .contentTransition(.identity)
+                        .transaction { $0.animation = nil }
+
+                    if spacious && entry.snap.status.isReady {
+                        Text("\(Int(entry.snap.headlinePercent.rounded()))%")
+                            .font(.system(size: 7.5, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(Color.white.opacity(0.62))
+                            .contentTransition(.numericText())
+                    }
+                }
+                .padding(.horizontal, 2)
+            }
+        } else {
+            centerQuotaComplication(hoveredSnap: hoveredSnap, hole: hole)
+        }
+    }
+
+    @ViewBuilder
+    private func centerClockComplication(hoveredSnap: ProviderQuotaSnapshot?, hole: CGFloat) -> some View {
+        // When hovering a ring or actively alerting, live-show that quota percentage seamlessly!
+        if let hoveredSnap {
+            centerQuotaComplication(hoveredSnap: hoveredSnap, hole: hole)
+        } else if store.hasUnacknowledgedAlert, let alertSnap = snapshots.first(where: { store.isActivelyFlashing(providerID: $0.id) }) {
+            centerQuotaComplication(hoveredSnap: alertSnap, hole: hole)
+        } else {
+            let spacious = hole >= 42
+            let timeStr = Self.clockFormatter.string(from: store.now)
+            ZStack {
+                Circle()
+                    .stroke(Color.white.opacity(0.08), lineWidth: 0.65)
+                    .padding(2)
+
+                VStack(spacing: spacious ? 2.5 : 1.0) {
+                    Text(timeStr)
+                        .font(.system(size: spacious ? 11.8 : (hole >= 36 ? 10.2 : 9.2), weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.white.opacity(0.92))
+                        .contentTransition(.numericText())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+
+                    if spacious {
+                        HStack(spacing: 3.5) {
+                            ForEach(snapshots.prefix(4)) { snap in
+                                let pal = store.resolvedPalette(for: snap)
+                                Circle()
+                                    .fill(pal.primaryColor.opacity(snap.status.isReady ? 0.92 : 0.35))
+                                    .frame(width: 3.2, height: 3.2)
+                                    .shadow(color: pal.primaryColor.opacity(0.65), radius: 1.5)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 2)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func centerBrandBadgeComplication(hoveredSnap: ProviderQuotaSnapshot?, hole: CGFloat) -> some View {
+        let alertRed = Color(red: 1.0, green: 0.30, blue: 0.38)
+        let spacious = hole >= 42
+
+        if let hoveredSnap {
+            let pal = store.resolvedPalette(for: hoveredSnap)
+            ZStack {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [pal.primaryColor.opacity(0.26), Color.clear],
+                            center: .center,
+                            startRadius: 1,
+                            endRadius: innerHoleRadius
+                        )
+                    )
+                Text(hoveredSnap.glyph)
+                    .font(.system(size: spacious ? 15.0 : 12.0, weight: .bold, design: .rounded))
+                    .foregroundStyle(pal.primaryColor)
+                    .shadow(color: pal.primaryColor.opacity(0.85), radius: 4.0)
+                    .contentTransition(.identity)
+                    .transaction { $0.animation = nil }
+            }
+        } else if store.hasUnacknowledgedAlert {
+            PureGPUBreathingView(isActive: true, minOpacity: 0.36, maxOpacity: 1.0) {
+                ZStack {
+                    Circle()
+                        .fill(RadialGradient(colors: [alertRed.opacity(0.28), Color.clear], center: .center, startRadius: 1, endRadius: innerHoleRadius))
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: spacious ? 12.0 : 9.5, weight: .bold))
+                        .foregroundStyle(alertRed)
+                        .shadow(color: alertRed.opacity(0.85), radius: 4.0)
+                }
+            }
+        } else {
+            let primaryColor = snapshots.first.map { store.resolvedPalette(for: $0).primaryColor } ?? Color.cyan
+            let gemSize: CGFloat = spacious ? 4.8 : 3.8
+            let orbitR: CGFloat = spacious ? 7.2 : 5.2
+            let items = Array(snapshots.prefix(4).enumerated())
+            ZStack {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [primaryColor.opacity(0.14), Color.white.opacity(0.03), Color.clear],
+                            center: .center,
+                            startRadius: 1,
+                            endRadius: innerHoleRadius
+                        )
+                    )
+                Circle()
+                    .stroke(Color.white.opacity(0.09), lineWidth: 0.6)
+                    .frame(width: min(hole * 0.64, 28), height: min(hole * 0.64, 28))
+
+                ForEach(items, id: \.element.id) { idx, snap in
+                    let angle = (Double(idx) / Double(max(1, items.count))) * 2.0 * .pi - (.pi / 2.0)
+                    let pal = store.resolvedPalette(for: snap)
+                    Circle()
+                        .fill(pal.primaryColor)
+                        .frame(width: gemSize, height: gemSize)
+                        .shadow(color: pal.primaryColor.opacity(0.85), radius: 2.5)
+                        .offset(x: cos(angle) * orbitR, y: sin(angle) * orbitR)
+                }
+
+                Circle()
+                    .fill(Color.white.opacity(0.65))
+                    .frame(width: 2.2, height: 2.2)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func centerMinimalDotComplication(hoveredSnap: ProviderQuotaSnapshot?) -> some View {
+        let hasLowAlert = store.hasUnacknowledgedAlert || snapshots.contains { store.isBelowUserThreshold($0) }
+        if hasLowAlert {
+            PureGPUBreathingView(isActive: store.hasUnacknowledgedAlert, minOpacity: 0.32, maxOpacity: 1.0) {
+                Circle()
+                    .fill(Color(red: 1.0, green: 0.30, blue: 0.38))
+                    .frame(width: store.hasUnacknowledgedAlert ? 6.2 : 5.0, height: store.hasUnacknowledgedAlert ? 6.2 : 5.0)
+                    .shadow(color: Color(red: 1.0, green: 0.25, blue: 0.35).opacity(0.88), radius: store.hasUnacknowledgedAlert ? 4.8 : 2.5)
+            }
+        } else if let hoveredSnap {
+            let pal = store.resolvedPalette(for: hoveredSnap)
+            Circle()
+                .fill(pal.primaryColor.opacity(0.85))
+                .frame(width: 4.8, height: 4.8)
+                .shadow(color: pal.primaryColor.opacity(0.8), radius: 3.0)
+        } else {
+            Circle()
+                .fill(Color.white.opacity(0.14))
+                .frame(width: 3.5, height: 3.5)
+        }
     }
 
     private func shortStatusLabel(_ status: ProviderStatus) -> String {

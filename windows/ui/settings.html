@@ -460,6 +460,7 @@
       } else if (tab === "appearance") {
         const thresholds = [0, 5, 10, 15, 20, 25, 30, 40, 50, 60, 70, 80];
         const scaleMode = s.uiScaleMode || "auto";
+        const centerMode = s.orbCenterDisplayMode || "lowestQuota";
         el.innerHTML = `
           <div class="section-title">同心圆与分辨率适配</div>
           <div class="card">
@@ -468,6 +469,16 @@
               <div class="seg-group">
                 ${[1, 2, 3, 4].map((n) => `<button class="seg-btn ${s.maxConcentricRings === n ? "active" : ""}" data-cap="${n}">${n} 环</button>`).join("")}
               </div>
+            </div>
+            <div class="row">
+              <div><div style="font-weight:600">多环圆心显示内容</div><div class="desc">2~4 环圆心自由切换：最低额度（扫环联动）、最快倒计时、桌面时钟、品牌微光徽章或极简留白</div></div>
+              <select id="sel-center-mode">
+                <option value="lowestQuota" ${centerMode === "lowestQuota" ? "selected" : ""}>最低额度</option>
+                <option value="soonestReset" ${centerMode === "soonestReset" ? "selected" : ""}>最快倒计时</option>
+                <option value="clock" ${centerMode === "clock" ? "selected" : ""}>桌面时钟</option>
+                <option value="brandBadge" ${centerMode === "brandBadge" ? "selected" : ""}>品牌徽章</option>
+                <option value="minimalDot" ${centerMode === "minimalDot" ? "selected" : ""}>极简留白</option>
+              </select>
             </div>
             <div class="row">
               <div><div style="font-weight:600">界面字号与分辨率适配</div><div class="desc">自动适配 1080p/1440p 普分屏与 4K/高 DPI 屏，像素对齐保证字体清晰可读</div></div>
@@ -684,6 +695,7 @@
         appState.settings.maxConcentricRings = Number(btn.dataset.cap);
         commitSettings();
       }));
+      document.getElementById("sel-center-mode")?.addEventListener("change", (e) => { appState.settings.orbCenterDisplayMode = e.target.value; commitSettings(); });
       document.getElementById("sel-scale")?.addEventListener("change", (e) => { appState.settings.uiScaleMode = e.target.value; commitSettings(); });
       document.getElementById("chk-hide-unconf")?.addEventListener("change", (e) => { appState.settings.hideUnconfiguredRings = e.target.checked; commitSettings(); });
       document.getElementById("chk-alert")?.addEventListener("change", (e) => { appState.settings.quotaAlertEnabled = e.target.checked; commitSettings(); });

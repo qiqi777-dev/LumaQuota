@@ -296,6 +296,9 @@ final class FloatingQuotaController {
             drawerCloseTimer = nil
             store.now = Date()
             store.lastVisibleDrawerTarget = target
+            if case .ring(let id) = target {
+                store.lastVisibleSingleRingID = id
+            }
             if store.activeDrawerTarget != target {
                 store.activeDrawerTarget = target
             }
@@ -319,8 +322,8 @@ final class FloatingQuotaController {
 
             if store.visualMode == .edgeSliver {
                 peekInTimer?.invalidate()
-                // Crisp 28ms anti-misfire hover intent delay (removes sluggish stall while filtering 1px edge graze)
-                peekInTimer = scheduleCommonTimer(interval: 0.028) { [weak self] in
+                // Crisp 45ms anti-misfire hover intent delay (responsive yet rock-solid against edge graze)
+                peekInTimer = scheduleCommonTimer(interval: 0.045) { [weak self] in
                     guard let self, self.store.isHoveringOrb, self.store.visualMode == .edgeSliver else { return }
                     self.store.visualMode = .compactOrb
                     if self.store.visibleRingSnapshots.count == 1 && self.store.hasUnacknowledgedAlert {
@@ -363,7 +366,7 @@ final class FloatingQuotaController {
     private func scheduleDrawerCloseIfNeeded() {
         guard !isContextMenuTracking, !store.isHoveringDrawer && store.orbHoverTarget == .none else { return }
         drawerCloseTimer?.invalidate()
-        drawerCloseTimer = scheduleCommonTimer(interval: 0.11) { [weak self] in
+        drawerCloseTimer = scheduleCommonTimer(interval: 0.13) { [weak self] in
             guard let self, !self.isContextMenuTracking else { return }
             if !self.store.isHoveringDrawer && self.store.orbHoverTarget == .none {
                 self.store.activeDrawerTarget = .none
@@ -379,7 +382,7 @@ final class FloatingQuotaController {
               store.visualMode == .compactOrb else { return }
 
         retractTimer?.invalidate()
-        retractTimer = scheduleCommonTimer(interval: 0.22) { [weak self] in
+        retractTimer = scheduleCommonTimer(interval: 0.28) { [weak self] in
             guard let self, !self.isContextMenuTracking else { return }
             guard !self.isHoveringAnySurface,
                   !self.store.isDragging,

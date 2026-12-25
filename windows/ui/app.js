@@ -588,16 +588,106 @@
         }
       }
     } else {
-      const dotEl = orbEl.querySelector(".jewel-dot");
-      if (dotEl) {
-        const alertAny = hasAnyAlert();
-        const belowAny = rings.some((r) => { const f = alertFlags(r); return f.fh || f.wk; });
-        dotEl.classList.toggle("alert", alertAny || belowAny);
-        dotEl.classList.toggle("breathing", alertAny);
+      const centerEl = orbEl.querySelector(".orb-center");
+      if (centerEl) {
+        renderMultiRingCenter(centerEl, rings, ringMetrics, specs, focusedId);
       }
     }
 
     orbEl._metrics = { cx, cy, ringMetrics, innerR: ringMetrics[ringMetrics.length - 1].r - specs.lw / 2, diameter };
+  }
+
+  function renderMultiRingCenter(centerEl, rings, ringMetrics, specs, focusedId) {
+    const hole = Math.max(24, (ringMetrics[ringMetrics.length - 1].r - specs.lw / 2) * 2);
+    const spacious = hole >= 42;
+    const mode = state.settings?.orbCenterDisplayMode || "lowestQuota";
+    const isCenterHover = state.activeDrawer?.type === "center";
+    const hoveredSnap = focusedId ? rings.find((r) => r.id === focusedId) : null;
+
+    if (isCenterHover) {
+      centerEl.innerHTML = `<div style="width:22px;height:22px;border-radius:50%;background:rgba(255,255,255,.14);display:flex;align-items:center;justify-content:center;font-size:10px;color:rgba(255,255,255,.90)">⊞</div>`;
+      return;
+    }
+
+    const ready = rings.filter((r) => r.status === "ready");
+    const lowest = ready.reduce((best, r) => {
+      const p = r.fiveHour?.remainingPercent ?? r.weekly?.remainingPercent ?? 100;
+      const bp = best ? (best.fiveHour?.remainingPercent ?? best.weekly?.remainingPercent ?? 100) : 101;
+      return p < bp ? r : best;
+    }, null) || rings[0];
+
+    const renderQuota = (target) => {
+      const pal = resolvedPalette(target);
+      const fl = alertFlags(target);
+      const flash = isFlashing(target.id);
+      const val = target.status === "ready" ? `${Math.round(target.fiveHour?.remainingPercent ?? target.weekly?.remainingPercent ?? 0)}%` : "--";
+      const code = compactRingCode(target, rings);
+      const rst = formatReset(target.fiveHour?.resetIso || target.weekly?.resetIso);
+      const sub = hoveredSnap ? (rst || "当前") : (rst || "最低");
+      centerEl.innerHTML = `<div class="orb-center-multi">
+        ${hole >= 35 ? `<div class="orb-center-code" style="color:${pal.c1}">${escHtml(code)}</div>` : ""}
+        <div class="orb-center-val" style="font-size:${spacious ? "12.5px" : "10.5px"};color:${flash || fl.fh || fl.wk ? "#ff5c6c" : "#fff"}">${val}</div>
+        ${spacious ? `<div class="orb-center-sub">${escHtml(sub)}</div>` : ""}
+      </div>`;
+    };
+
+    if (mode === "minimalDot") {
+      const alertAny = hasAnyAlert();
+      const belowAny = rings.some((r) => { const f = alertFlags(r); return f.fh || f.wk; });
+      const hovPal = hoveredSnap ? resolvedPalette(hoveredSnap) : null;
+      centerEl.innerHTML = `<div class="jewel-dot ${alertAny || belowAny ? "alert" : ""} ${alertAny ? "breathing" : ""}" style="${!alertAny && !belowAny && hovPal ? `background:${hovPal.c1};width:5px;height:5px;box-shadow:0 0 6px ${hovPal.c1}` : ""}"></div>`;
+      return;
+    }
+
+    if (mode === "brandBadge") {
+      if (hoveredSnap) {
+        const pal = resolvedPalette(hoveredSnap);
+        centerEl.innerHTML = `<div style="font-size:${spacious ? "15px" : "12px"};font-weight:800;color:${pal.c1};text-shadow:0 0 8px ${pal.c1}">${escHtml(hoveredSnap.glyph || "✦")}</div>`;
+      } else if (hasAnyAlert()) {
+        centerEl.innerHTML = `<div class="jewel-dot alert breathing" style="width:7px;height:7px"></div>`;
+      } else {
+        const dots = rings.slice(0, 4).map((r) => `<span style="background:${resolvedPalette(r).c1};box-shadow:0 0 5px ${resolvedPalette(r).c1}"></span>`).join("");
+        centerEl.innerHTML = `<div class="orb-center-dots">${dots}</div>`;
+      }
+      return;
+    }
+
+    if (mode === "clock") {
+      if (hoveredSnap) { renderQuota(hoveredSnap); return; }
+      const alertSnap = rings.find((r) => isFlashing(r.id));
+      if (alertSnap) { renderQuota(alertSnap); return; }
+      const now = new Date();
+      const hhmm = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+      const dots = spacious ? `<div class="orb-center-dots">${rings.slice(0, 4).map((r) => `<span style="background:${resolvedPalette(r).c1};opacity:${r.status === "ready" ? 0.92 : 0.35}"></span>`).join("")}</div>` : "";
+      centerEl.innerHTML = `<div class="orb-center-multi"><div class="orb-center-val" style="font-size:${spacious ? "11.5px" : "9.8px"}">${hhmm}</div>${dots}</div>`;
+      return;
+    }
+
+    if (mode === "soonestReset") {
+      const pool = hoveredSnap ? [hoveredSnap] : ready;
+      let best = null;
+      for (const r of pool) {
+        for (const w of [r.fiveHour, r.weekly]) {
+          if (!w?.resetIso) continue;
+          const ms = Date.parse(w.resetIso);
+          if (Number.isFinite(ms) && ms > Date.now() && (!best || ms < best.ms)) {
+            best = { snap: r, ms, text: formatReset(w.resetIso) };
+          }
+        }
+      }
+      if (best && best.text) {
+        const pal = resolvedPalette(best.snap);
+        const pct = Math.round(best.snap.fiveHour?.remainingPercent ?? best.snap.weekly?.remainingPercent ?? 0);
+        centerEl.innerHTML = `<div class="orb-center-multi">
+          ${spacious ? `<div class="orb-center-code" style="color:${pal.c1}">↻ ${escHtml(compactRingCode(best.snap, rings))}</div>` : ""}
+          <div class="orb-center-val" style="font-size:${spacious ? "10.5px" : "9.2px"}">${escHtml(best.text)}</div>
+          ${spacious ? `<div class="orb-center-sub">${pct}%</div>` : ""}
+        </div>`;
+        return;
+      }
+    }
+
+    renderQuota(hoveredSnap || lowest);
   }
 
   function renderSliver(rings) {
@@ -655,6 +745,7 @@
     if (!open) {
       drawerEl.classList.add("hidden");
       drawerEl.setAttribute("aria-hidden", "true");
+      state.lastDrawerMode = "";
       return;
     }
 
@@ -662,8 +753,8 @@
     drawerEl.setAttribute("aria-hidden", "false");
 
     const hasLongCode = rings.some((r) => compactRingCode(r, rings).length > 3);
-    const dW = Math.round((state.activeDrawer.type === "center" ? (hasLongCode ? 182 : 172) : 170) * uiS);
-    const dH = Math.min(diameter - 6, Math.round((state.activeDrawer.type === "center" ? (36 + rings.length * 18.5) : 84) * uiS));
+    const dW = Math.round((state.activeDrawer.type === "center" ? (hasLongCode ? 174 : 164) : 158) * uiS);
+    const dH = Math.min(diameter - 4, Math.round((state.activeDrawer.type === "center" ? (36 + rings.length * 18.5) : 88) * uiS));
     drawerEl.style.width = `${dW + 20}px`;
     drawerEl.style.height = `${dH}px`;
     drawerEl.style.top = `${Math.round(16 + (diameter - dH) / 2)}px`;
@@ -686,42 +777,99 @@
       const fh = snap.fiveHour;
       const wk = snap.weekly;
       const mainWin = fh || wk;
-      drawerEl.innerHTML = `
-        <div class="drawer-header">
-          <span class="drawer-dot" style="background:${pal.c1};box-shadow:0 0 6px ${pal.c1}"></span>
-          <span class="drawer-title">${escHtml(displayName(snap))}</span>
-        </div>
-        ${snap.status === "ready" && mainWin ? `
+      const modeChanged = state.lastDrawerMode !== "ring";
+      state.lastDrawerMode = "ring";
+
+      // Persistent DOM when sweeping ring -> ring so mini progress bars glide elastically & text swaps with zero smear!
+      const existingSingle = !modeChanged && snap.status === "ready" && mainWin
+        ? drawerEl.querySelector(".drawer-single-ready")
+        : null;
+      if (existingSingle) {
+        const dotEl = existingSingle.querySelector(".drawer-dot");
+        const titleEl = existingSingle.querySelector(".drawer-title");
+        const bigEl = existingSingle.querySelector(".drawer-big");
+        const tagEl = existingSingle.querySelector(".drawer-tag");
+        const rMainEl = existingSingle.querySelector(".drawer-reset-main");
+        const fhBarEl = existingSingle.querySelector(".drawer-mini-fh");
+        const wkBarEl = existingSingle.querySelector(".drawer-mini-wk");
+        const subRowEl = existingSingle.querySelector(".drawer-sub");
+        if (dotEl) { dotEl.style.background = pal.c1; dotEl.style.boxShadow = `0 0 6px ${pal.c1}`; }
+        if (titleEl) titleEl.textContent = displayName(snap);
+        if (bigEl) bigEl.textContent = `${Math.round(mainWin.remainingPercent)}%`;
+        if (tagEl) { tagEl.textContent = mainWin.label; tagEl.style.color = pal.c1; }
+        if (rMainEl) rMainEl.textContent = formatReset(mainWin.resetIso);
+        if (fhBarEl) { fhBarEl.style.width = `${Math.round(mainWin.remainingPercent)}%`; fhBarEl.style.background = pal.c1; }
+        if (wkBarEl) {
+          wkBarEl.style.width = fh && wk ? `${Math.round(wk.remainingPercent)}%` : "0%";
+          wkBarEl.style.background = pal.wk;
+        }
+        if (subRowEl) {
+          if (fh && wk) {
+            subRowEl.style.display = "flex";
+            const wkPctEl = subRowEl.querySelector(".drawer-wk-pct");
+            const rWkEl = subRowEl.querySelector(".drawer-reset-wk");
+            if (wkPctEl) { wkPctEl.textContent = `${Math.round(wk.remainingPercent)}%`; wkPctEl.style.color = pal.wk; }
+            if (rWkEl) rWkEl.textContent = formatReset(wk.resetIso);
+          } else {
+            subRowEl.style.display = "none";
+          }
+        }
+        return;
+      }
+
+      const popCls = modeChanged ? "drawer-mode-pop" : "";
+      if (snap.status === "ready" && mainWin) {
+        drawerEl.innerHTML = `<div class="drawer-single-ready ${popCls}">
+          <div class="drawer-header">
+            <span class="drawer-dot" style="background:${pal.c1};box-shadow:0 0 6px ${pal.c1}"></span>
+            <span class="drawer-title">${escHtml(displayName(snap))}</span>
+          </div>
           <div class="drawer-main">
             <span class="drawer-big">${Math.round(mainWin.remainingPercent)}%</span>
             <span class="drawer-tag" style="color:${pal.c1}">${escHtml(mainWin.label)}</span>
-            <span class="drawer-reset">${escHtml(formatReset(mainWin.resetIso))}</span>
+            <span class="drawer-reset drawer-reset-main">${escHtml(formatReset(mainWin.resetIso))}</span>
           </div>
-          ${fh && wk ? `
-            <div class="drawer-sub">
-              <span style="color:rgba(255,255,255,.68)">周额度</span>
-              <span style="font-weight:700;color:${pal.wk}">${Math.round(wk.remainingPercent)}%</span>
-              <span class="drawer-reset">${escHtml(formatReset(wk.resetIso))}</span>
-            </div>` : ""}
-        ` : `<div style="font-size:10.5px;color:rgba(255,255,255,.72)">${escHtml(snap.statusMessage || "同步中…")}</div>`}
-      `;
+          <div class="drawer-mini-track" style="margin:3px 0 2px">
+            <div class="drawer-mini-wk" style="width:${fh && wk ? Math.round(wk.remainingPercent) : 0}%;background:${pal.wk}"></div>
+            <div class="drawer-mini-fh" style="width:${Math.round(mainWin.remainingPercent)}%;background:${pal.c1}"></div>
+          </div>
+          <div class="drawer-sub" style="display:${fh && wk ? "flex" : "none"}">
+            <span style="color:rgba(255,255,255,.68)">周额度</span>
+            <span class="drawer-wk-pct" style="font-weight:700;color:${pal.wk}">${wk ? Math.round(wk.remainingPercent) + "%" : ""}</span>
+            <span class="drawer-reset drawer-reset-wk">${wk ? escHtml(formatReset(wk.resetIso)) : ""}</span>
+          </div>
+        </div>`;
+      } else {
+        drawerEl.innerHTML = `<div class="${popCls}">
+          <div class="drawer-header">
+            <span class="drawer-dot" style="background:${pal.c1};box-shadow:0 0 6px ${pal.c1}"></span>
+            <span class="drawer-title">${escHtml(displayName(snap))}</span>
+          </div>
+          <div style="font-size:10.5px;color:rgba(255,255,255,.72)">${escHtml(snap.statusMessage || "同步中…")}</div>
+        </div>`;
+      }
     } else {
-      const codeW = Math.round((hasLongCode ? 44 : 30) * uiS);
-      drawerEl.innerHTML = `
+      const modeChanged = state.lastDrawerMode !== "center";
+      state.lastDrawerMode = "center";
+      const codeW = Math.round((hasLongCode ? 38 : 27) * uiS);
+      drawerEl.innerHTML = `<div class="${modeChanged ? "drawer-mode-pop" : ""}">
         <div style="font-size:calc(10px * var(--ui-scale));font-weight:700;color:rgba(255,255,255,.72);margin-bottom:4px">全部概览</div>
         ${rings.map((snap) => {
           const pal = resolvedPalette(snap);
           const code = compactRingCode(snap, rings);
-          const p5 = snap.status === "ready" ? Math.round(snap.fiveHour?.remainingPercent ?? snap.weekly?.remainingPercent ?? 0) + "%" : "--";
+          const fhP = snap.status === "ready" ? Math.round(snap.fiveHour?.remainingPercent ?? snap.weekly?.remainingPercent ?? 0) : 0;
+          const wkP = snap.status === "ready" && snap.fiveHour && snap.weekly ? Math.round(snap.weekly.remainingPercent) : null;
+          const p5 = snap.status === "ready" ? fhP + "%" : "--";
           const pw = snap.status === "ready" && snap.weekly ? `周${Math.round(snap.weekly.remainingPercent)}%` : "";
           return `<div class="drawer-overview-row">
             <span class="drawer-dot" style="width:5px;height:5px;background:${pal.c1}"></span>
             <span style="width:${codeW}px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escHtml(code)}</span>
-            <span style="margin-left:auto;font-weight:800">${p5}</span>
-            <span style="width:${Math.round(36 * uiS)}px;text-align:right;font-size:calc(9.2px * var(--ui-scale));color:rgba(255,255,255,.68)">${pw}</span>
+            ${snap.status === "ready" ? `<span class="drawer-mini-track">${wkP !== null ? `<span class="drawer-mini-wk" style="width:${wkP}%;background:${pal.wk}"></span>` : ""}<span class="drawer-mini-fh" style="width:${fhP}%;background:${pal.c1}"></span></span>` : `<span style="flex:1"></span>`}
+            <span style="font-weight:800;min-width:${Math.round(28 * uiS)}px;text-align:right">${p5}</span>
+            <span style="width:${Math.round(33 * uiS)}px;text-align:right;font-size:calc(9.0px * var(--ui-scale));color:rgba(255,255,255,.68)">${pw}</span>
           </div>`;
         }).join("")}
-      `;
+      </div>`;
     }
   }
 
@@ -1131,7 +1279,15 @@
     if (!act) return;
     if (act === "toggle-expand") toggleExpand();
     else if (act === "refresh") invoke?.("refresh_all", { force: true });
-    else if (act === "dock-right") await applySnapPreset("dockRightEdge");
+    else if (act === "cycle-center" && state.settings) {
+      const modes = ["lowestQuota", "soonestReset", "clock", "brandBadge", "minimalDot"];
+      const cur = state.settings.orbCenterDisplayMode || "lowestQuota";
+      const nextMode = modes[(modes.indexOf(cur) + 1) % modes.length];
+      const next = { ...state.settings, orbCenterDisplayMode: nextMode };
+      state.settings = next;
+      render();
+      await invoke?.("save_app_settings", { settings: next });
+    } else if (act === "dock-right") await applySnapPreset("dockRightEdge");
     else if (act === "dock-left") await applySnapPreset("dockLeftEdge");
     else if (act === "toggle-edge" && state.settings) {
       const next = { ...state.settings, edgeAutoHideEnabled: !state.settings.edgeAutoHideEnabled };
@@ -1206,6 +1362,17 @@
       });
       await listen("lumaquota://snap-preset", (ev) => applySnapPreset(ev.payload));
     }
+
+    // Keep live multi-ring clock / soonest-reset center complication fresh every 15s (zero work in other modes)
+    setInterval(() => {
+      if (state.mode !== "orb") return;
+      const m = state.settings?.orbCenterDisplayMode || "lowestQuota";
+      if (m !== "clock" && m !== "soonestReset") return;
+      const rings = visibleRings();
+      if (rings.length >= 2) {
+        renderOrb(rings, orbDiameter(rings.length));
+      }
+    }, 15000);
   }
 
   boot();
