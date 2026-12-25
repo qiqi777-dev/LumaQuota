@@ -1,0 +1,308 @@
+import AppKit
+import Darwin
+import Foundation
+
+// Automated Zero-Dependency Regression Suite for LumaQuota (compiles directly against Sources/LumaQuota)
+@main
+struct LumaQuotaRegressionRunner {
+    static var passed = 0
+    static var failed = 0
+
+    static func check(_ condition: Bool, _ name: String) {
+        if condition {
+            passed += 1
+            print("  [PASS] \(name)")
+        } else {
+            failed += 1
+            fputs("  [FAIL] \(name)\n", stderr)
+        }
+    }
+
+    static func main() async {
+        print("Running LumaQuota Automated Regression Suite...")
+
+        testAntigravityParsing()
+        testClaudeParsing()
+        testCodexParsing()
+        testOpenCodeKeyAndParsing()
+        testCustomCommandParsing()
+        testSettingsCompatibility()
+        testScreenGeometry()
+        testCredentialVaultPermissions()
+        await testProcessPipeDeadlockAndOrphanReaping()
+        await testURLSessionNoFDLeak()
+
+        print("\nSummary: \(passed) passed, \(failed) failed")
+        exit(failed == 0 ? 0 : 1)
+    }
+
+    static func testAntigravityParsing() {
+        print("\n-- AntigravityProvider --")
+        let cfg = ProviderConfig.defaultProviders[0]
+
+        // 1. UUID id with window field should NOT swap weekly & 5h (BUG-10.1)
+        let uuidJSON = """
+        {
+          "status": "SUCCESS",
+          "command": {
+            "data": {
+              "groups": [{
+                "name": "Gemini Models",
+                "buckets": [
+                  {"id": "uuid-1111", "window": "weekly", "remaining_fraction": 0.83, "reset_time": "2026-12-29T06:41:02Z"},
+                  {"id": "uuid-2222", "window": "5h", "remaining_fraction": 0.56, "reset_time": "2026-12-25T11:09:37Z"}
+                ]
+              }]
+            }
+          }
+        }
+        """
+        let snap = AntigravityProvider.parseAgyJSON(uuidJSON, config: cfg)
+        check(snap?.status.isReady == true, "Parses valid agy JSON with UUID bucket IDs")
+        check(abs((snap?.fiveHour?.remainingPercent ?? -1) - 56.0) < 0.01, "5h mapped to 56% despite weekly coming first")
+        check(abs((snap?.weekly?.remainingPercent ?? -1) - 83.0) < 0.01, "weekly mapped to 83% despite UUID id")
+
+        // 2. Overshoot fraction 1.02 clamps to 100%, negative clamps to 0%, utilization=1 means 99% remaining (BUG-10.2)
+        check(AntigravityProvider.extractRemainingPercent(from: ["remaining_fraction": 1.02]) == 100.0, "remaining_fraction 1.02 -> 100%")
+        check(AntigravityProvider.extractRemainingPercent(from: ["remaining_fraction": -0.05]) == 0.0, "remaining_fraction -0.05 -> 0%")
+        check(AntigravityProvider.extractRemainingPercent(from: ["utilization": 1]) == 99.0, "utilization 1 -> 99% remaining")
+
+        // 3. Non-SUCCESS status rejected (BUG-10.3)
+        let errJSON = #"{"status": "ERROR", "groups": [{"name": "Gemini", "buckets": [{"id": "5h", "remaining_percent": 50}]}]}"#
+        check(AntigravityProvider.parseAgyJSON(errJSON, config: cfg) == nil, "Rejects status != SUCCESS")
+    }
+
+    static func testClaudeParsing() {
+        print("\n-- ClaudeProvider --")
+        let cfg = ProviderConfig.defaultProviders[1]
+        let json: [String: Any] = [
+            "five_hour": ["utilization": 38.0, "resets_at": "2026-12-25T12:00:00Z"],
+            "seven_day": ["utilization": 16.0, "resets_at": "2026-12-30T00:00:00Z"],
+            "seven_day_sonnet": ["utilization": 8.0]
+        ]
+        let snap = ClaudeProvider.parseUsageJSON(json, config: cfg)
+        check(abs((snap.fiveHour?.remainingPercent ?? -1) - 62.0) < 0.01, "Claude 5h 38% used -> 62% remaining")
+        check(abs((snap.weekly?.remainingPercent ?? -1) - 84.0) < 0.01, "Claude weekly 16% used -> 84% remaining")
+        check(snap.extraNote?.contains("Sonnet") == true, "Claude includes Sonnet extra note")
+
+        let pastMs = (Date().timeIntervalSince1970 - 3600) * 1000
+        let expData = try! JSONSerialization.data(withJSONObject: ["claudeAiOauth": ["accessToken": "tok123", "expiresAt": pastMs]])
+        let extracted = ClaudeProvider.extractOAuthToken(from: expData)
+        check(extracted?.isExpired == true, "Detects expired Claude file OAuth token")
+        check(ProviderUtilities.cleanManualToken("  \"Bearer abc_123\" ") == "abc_123", "Strips Bearer prefix & quotes cleanly")
+
+        // Reject JSON booleans as numeric values (R2-BUG-03)
+        let boolJSON = try! JSONSerialization.jsonObject(with: #"{"utilization": false}"#.data(using: .utf8)!) as! [String: Any]
+        check(ProviderUtilities.numberValue(boolJSON["utilization"]) == nil, "Rejects JSON false (__NSCFBoolean) in numberValue")
+        check(ProviderUtilities.numberValue(true) == nil && ProviderUtilities.numberValue(false) == nil, "Rejects Swift Bool true/false in numberValue")
+        check(ClaudeProvider.parseWindow(boolJSON, label: "5h") == nil, "Claude parseWindow rejects boolean utilization")
+    }
+
+    static func testCodexParsing() {
+        print("\n-- CodexProvider --")
+        let cfg = ProviderConfig.defaultProviders[2]
+
+        // ISO8601 reset_at support (BUG-07.3)
+        let w = CodexProvider.parseCodexWindow(["used_percent": 40, "reset_at": "2026-12-26T00:00:00Z"], defaultLabel: "5h")
+        check(w?.remainingPercent == 60.0 && w?.resetDate != nil, "Codex window parses ISO8601 reset_at")
+
+        // Stale session tail rejected when reset already passed (BUG-07.2)
+        let staleLine = #"{"timestamp":"2026-12-01T00:00:00Z","payload":{"rate_limits":{"primary":{"used_percent":90,"reset_after_seconds":3600}}}}"#
+        let staleSnap = CodexProvider.parseSessionTail(staleLine, modDate: Date(timeIntervalSinceNow: -864000), config: cfg)
+        check(staleSnap == nil, "Rejects stale local Codex session whose reset_after_seconds already elapsed")
+
+        // Fresh session tail accepted with anchorDate = event timestamp
+        let recentDate = Date().addingTimeInterval(-600)
+        let iso = ISO8601DateFormatter().string(from: recentDate)
+        let freshLine = "{\"timestamp\":\"\(iso)\",\"payload\":{\"rate_limits\":{\"primary\":{\"used_percent\":25,\"reset_after_seconds\":7200}}}}"
+        let freshSnap = CodexProvider.parseSessionTail(freshLine, modDate: recentDate, config: cfg)
+        check(freshSnap?.status.isReady == true && freshSnap?.fiveHour?.remainingPercent == 75.0, "Parses fresh local Codex session anchored to event timestamp")
+
+        // >256KB file with multi-byte Chinese UTF-8 characters split across 256KB seek boundary (R2-BUG-04)
+        let tmpDir = FileManager.default.temporaryDirectory
+        let utf8File = tmpDir.appendingPathComponent("lumaquota_utf8_\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: utf8File) }
+        var allOK = true
+        for pad in 0..<3 {
+            let prefix = String(repeating: "a", count: pad) + String(repeating: "中文测试数据行\n", count: 16000) + freshLine + "\n"
+            try? prefix.write(to: utf8File, atomically: true, encoding: .utf8)
+            let tail = CodexProvider.readFileTail(url: utf8File, maxBytes: 262_144)
+            let parsed = tail.flatMap { CodexProvider.parseSessionTail($0, modDate: recentDate, config: cfg) }
+            if parsed?.fiveHour?.remainingPercent != 75.0 { allOK = false }
+        }
+        check(allOK, "Reads >256KB Chinese UTF-8 JSONL tail cleanly across all 3 byte-alignment offsets (R2-BUG-04)")
+    }
+
+    static func testOpenCodeKeyAndParsing() {
+        print("\n-- OpenCodeGoProvider --")
+        let cfg = ProviderConfig.defaultProviders[3]
+
+        // Must NOT steal Anthropic / OpenAI keys (BUG-09.1)
+        let foreignAuth: [String: Any] = ["anthropic": ["api_key": "sk-" + "ant-fake-unit-test-only"], "api_key": "sk-" + "proj-fake-unit-test-only"]
+        check(OpenCodeGoProvider.findOpenCodeKey(in: foreignAuth, insideOpenCodeScope: false) == nil, "Does NOT steal non-oc_ third-party API keys")
+
+        // Must read nested provider.opencode.options.apiKey (BUG-09.1)
+        let nestedConfig: [String: Any] = ["provider": ["opencode": ["options": ["apiKey": "oc_sk_" + "unit_test_fixture"]]]]
+        check(OpenCodeGoProvider.findOpenCodeKey(in: nestedConfig, insideOpenCodeScope: false) == "oc_sk_" + "unit_test_fixture", "Reads nested provider.opencode.options.apiKey")
+
+        // Monthly-only must NOT duplicate into weekly (BUG-09.2)
+        let monthlyOnly: [String: Any] = ["usage": ["monthly": ["remainingPercent": 115.0]]]
+        let snap = OpenCodeGoProvider.parseUsageJSON(monthlyOnly, config: cfg)
+        check(snap.fiveHour?.remainingPercent == 100.0, "Clamps remainingPercent > 100 to 100%")
+        check(snap.weekly == nil, "Monthly-only response does NOT duplicate monthly into weekly")
+    }
+
+    static func testCustomCommandParsing() {
+        print("\n-- CustomCommandProvider --")
+        let cfg = ProviderConfig(id: "c1", kind: .custom, name: "Custom", shortCode: "CST", glyph: "C", themeColor: .emeraldGreen, isEnabled: true, showInRings: true, refreshSeconds: 60, manualToken: "", customCommand: "")
+        let snap = CustomCommandProvider.parseCustomJSON(["5h": 150, "weekly": -12], config: cfg)
+        check(snap.fiveHour?.remainingPercent == 100.0 && snap.weekly?.remainingPercent == 0.0, "Clamps out-of-range custom JSON values to 0...100")
+    }
+
+    static func testSettingsCompatibility() {
+        print("\n-- Settings Forward Compatibility & Alert Keys --")
+        // Minimal JSON missing newer fields must still decode cleanly (BUG-16.3)
+        let minimalProviderJSON = #"{"id":"custom-old","name":"OldTool"}"#.data(using: .utf8)!
+        let decodedProvider = try? JSONDecoder().decode(ProviderConfig.self, from: minimalProviderJSON)
+        check(decodedProvider?.id == "custom-old" && decodedProvider?.isEnabled == true, "Forward-compatible ProviderConfig decoding")
+
+        let k1 = QuotaAlertKey(providerID: "claude", window: .fiveHour)
+        let k2 = QuotaAlertKey(providerID: "claude", window: .weekly)
+        check(k1 != k2, "Alert keys distinguish 5h vs weekly independently (BUG-06.3)")
+    }
+
+    static func testScreenGeometry() {
+        print("\n-- Multi-Screen Nearest Distance --")
+        let primary = NSRect(x: 0, y: 0, width: 1920, height: 1080)
+        let secondary = NSRect(x: 1920, y: 0, width: 1440, height: 900)
+        let slightlyPastSecondaryRight = NSPoint(x: 3390, y: 500)
+        let dPrimary = FloatingQuotaController.squaredDistance(from: slightlyPastSecondaryRight, to: primary)
+        let dSecondary = FloatingQuotaController.squaredDistance(from: slightlyPastSecondaryRight, to: secondary)
+        check(dSecondary < dPrimary, "Secondary display wins when dragged past its outer edge (BUG-08.2)")
+    }
+
+    static func testCredentialVaultPermissions() {
+        print("\n-- CredentialVault Atomic 0600 Storage --")
+        let existing = CredentialVault.loadAll()
+        var temp = existing
+        temp["__qa_test_key__"] = "secret_value_123"
+        CredentialVault.saveAll(temp)
+
+        let loaded = CredentialVault.loadAll()
+        check(loaded["__qa_test_key__"] == "secret_value_123", "CredentialVault roundtrip save/load")
+
+        let fileURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("LumaQuota/credentials.json")
+        var st = stat()
+        let statOK = stat(fileURL.path, &st) == 0
+        let mode = st.st_mode & 0o777
+        check(statOK && mode == 0o600, "CredentialVault file mode is strict 0600 (actual: \(String(mode, radix: 8)))")
+
+        // Restore original vault state cleanly
+        CredentialVault.saveAll(existing)
+    }
+
+    static func testProcessPipeDeadlockAndOrphanReaping() async {
+        print("\n-- ProviderUtilities.runProcess (BUG-02) --")
+        // 1. 80KB stderr + stdout concurrently (previously deadlocked for full timeout!)
+        let start = Date()
+        let res = try? await ProviderUtilities.runProcess(
+            executable: "/usr/bin/python3",
+            arguments: ["-c", "import sys; sys.stderr.write('E'*85000); sys.stderr.flush(); print('{\"5h\": 77}')"],
+            timeout: 3.0
+        )
+        let elapsed = Date().timeIntervalSince(start)
+        check(res?.exitCode == 0 && res?.timedOut == false && elapsed < 1.5, "85KB stderr + stdout finishes without 64KB pipe deadlock (\(String(format: "%.2fs", elapsed)))")
+        check(res?.stdout.contains("77") == true, "Captures stdout cleanly alongside heavy stderr")
+
+        // 2. Timeout kills SIGTERM-ignoring child process group cleanly (zero orphans, zero hung thread!)
+        let tStart = Date()
+        let tRes = try? await ProviderUtilities.runProcess(
+            executable: "/bin/zsh",
+            arguments: ["-c", "trap '' TERM; /bin/sleep 30 & wait"],
+            timeout: 0.7
+        )
+        let tElapsed = Date().timeIntervalSince(tStart)
+        check(tRes?.timedOut == true && tElapsed < 2.2, "Timeout escalates SIGTERM -> SIGKILL across process group cleanly (\(String(format: "%.2fs", tElapsed)))")
+
+        // 3. Scenario A (R2-BUG-02): zsh dies to SIGTERM, grandchild ignores SIGTERM -> MUST escalate SIGKILL promptly!
+        let aStart = Date()
+        let aRes = try? await ProviderUtilities.runProcess(
+            executable: "/bin/zsh",
+            arguments: ["-c", "/usr/bin/python3 -c 'import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(5)' & wait"],
+            timeout: 0.6
+        )
+        let aElapsed = Date().timeIntervalSince(aStart)
+        check(aRes?.timedOut == true && aElapsed < 2.0, "Scenario A: SIGTERM-ignoring grandchild killed cleanly within timeout (\(String(format: "%.2fs", aElapsed)))")
+
+        // 4. Scenario B (R2-BUG-02): leader exits 0 immediately while background child holds stdout pipe open -> MUST timeout cleanly!
+        let bStart = Date()
+        let bRes = try? await ProviderUtilities.runProcess(
+            executable: "/bin/zsh",
+            arguments: ["-c", "/bin/sleep 5 & exit 0"],
+            timeout: 0.6
+        )
+        let bElapsed = Date().timeIntervalSince(bStart)
+        check(bRes?.timedOut == true && bElapsed < 2.0, "Scenario B: background sleep after leader exit 0 enforces timeout cleanly (\(String(format: "%.2fs", bElapsed)))")
+    }
+
+    static func testURLSessionNoFDLeak() async {
+        print("\n-- ProviderUtilities.performRequest FD Leak Check (BUG-03) --")
+        // Spawn a tiny 1-shot Python local HTTP server for 20 requests and verify open FD count stays flat
+        let serverScript = """
+        import http.server, socketserver, sys
+        class H(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            def do_GET(self):
+                body = b'{"ok":true}'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def log_message(self, *args): pass
+        s = socketserver.TCPServer(("127.0.0.1", 0), H)
+        print(s.server_address[1], flush=True)
+        for _ in range(20):
+            s.handle_request()
+        """
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        proc.arguments = ["-c", serverScript]
+        let outPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = FileHandle.nullDevice
+        try? proc.run()
+        defer { proc.terminate() }
+
+        var portStr = ""
+        let fh = outPipe.fileHandleForReading
+        while !portStr.contains("\n") {
+            let chunk = fh.availableData
+            if chunk.isEmpty { break }
+            portStr += String(data: chunk, encoding: .utf8) ?? ""
+        }
+        guard let port = Int(portStr.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let url = URL(string: "http://127.0.0.1:\(port)/test") else {
+            check(false, "Local test HTTP server startup")
+            return
+        }
+
+        let beforeFDs = countOpenFDs()
+        var okCount = 0
+        for _ in 0..<20 {
+            if let (_, resp) = try? await ProviderUtilities.performRequest(URLRequest(url: url), timeout: 5),
+               (resp as? HTTPURLResponse)?.statusCode == 200 {
+                okCount += 1
+            }
+        }
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        let afterFDs = countOpenFDs()
+        let delta = afterFDs - beforeFDs
+        check(okCount == 20, "Completed 20/20 HTTP requests cleanly")
+        check(delta <= 4, "Zero URLSession socket FD leak after 20 requests (before=\(beforeFDs), after=\(afterFDs), delta=\(delta))")
+    }
+
+    static func countOpenFDs() -> Int {
+        (try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count) ?? 0
+    }
+}

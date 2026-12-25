@@ -1,0 +1,9 @@
+.build/
+.swiftpm/
+dist/
+release/
+release-win/
+*.iconset/
+windows/src-tauri/target/
+windows/src-tauri/gen/
+.DS_Store

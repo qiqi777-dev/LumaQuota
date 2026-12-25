@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LumaQuota 偏好设置</title>
+  <style>
+    :root {
+      --bg: #141720;
+      --card: rgba(255, 255, 255, 0.055);
+      --border: rgba(255, 255, 255, 0.10);
+      --accent: #22d3ee;
+      --danger: #ff4257;
+      --muted: rgba(255, 255, 255, 0.56);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: #fff;
+      font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+      font-size: 12.5px;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 18px;
+      border-bottom: 1px solid var(--border);
+    }
+    .tab-btn {
+      padding: 7px 14px;
+      border-radius: 99px;
+      border: none;
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--muted);
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .tab-btn.active { background: rgba(34, 211, 238, 0.85); color: #0a1018; }
+    .spacer { flex: 1; }
+    .btn {
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.08);
+      color: #fff;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:hover { background: rgba(255, 255, 255, 0.15); }
+    .btn-primary { background: #0ea5e9; border-color: transparent; }
+    .btn-danger { background: #e11d48; border-color: transparent; }
+    .content { flex: 1; overflow-y: auto; padding: 16px 18px; }
+    .section-title { font-size: 12px; font-weight: 700; color: var(--muted); margin: 0 0 8px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+      margin-bottom: 12px;
+    }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 0; }
+    .row + .row { border-top: 1px solid rgba(255, 255, 255, 0.07); }
+    .desc { font-size: 10.5px; color: var(--muted); margin-top: 2px; }
+    input[type="text"], input[type="password"], select {
+      background: rgba(0, 0, 0, 0.35);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      color: #fff;
+      padding: 5px 8px;
+      font-size: 11.5px;
+    }
+    .swatches { display: flex; gap: 6px; }
+    .swatch {
+      width: 18px; height: 18px; border-radius: 50%; cursor: pointer;
+      border: 2px solid transparent;
+    }
+    .swatch.active { border-color: #fff; }
+    .seg-group { display: inline-flex; background: rgba(0, 0, 0, 0.35); border-radius: 8px; padding: 2px; }
+    .seg-btn {
+      padding: 4px 11px; border: none; border-radius: 6px; background: transparent;
+      color: var(--muted); font-weight: 600; cursor: pointer;
+    }
+    .seg-btn.active { background: #0ea5e9; color: #fff; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <button class="tab-btn active" data-tab="providers">平台与顺序</button>
+    <button class="tab-btn" data-tab="appearance">外观与报警</button>
+    <button class="tab-btn" data-tab="about">通用与开源</button>
+    <div class="spacer"></div>
+    <button class="btn" id="btn-refresh-all">全部刷新</button>
+  </div>
+  <div class="content" id="content"></div>
+
+  <script>
+    const invoke = window.__TAURI__?.core?.invoke;
+    const COLOR_MAP = {
+      auroraCyan: "#28e8b5", terracottaOrange: "#fa7329", pearlWhite: "#e2edf8",
+      electricIndigo: "#8b7dff", emeraldGreen: "#14c78f", rosePink: "#f5427a", amberGold: "#faa81f"
+    };
+    let tab = "providers";
+    let appState = null;
+    let draftTokens = {};
+    let draftCmds = {};
+
+    async function load() {
+      appState = await invoke("get_state");
+      render();
+    }
+
+    async function commitSettings() {
+      appState = await invoke("save_app_settings", { settings: appState.settings });
+      render();
+    }
+
+    function render() {
+      if (!appState) return;
+      const el = document.getElementById("content");
+      const s = appState.settings;
+      if (tab === "providers") {
+        el.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+            <div><div style="font-weight:700">订阅平台列表（由外环 → 内环）</div><div class="desc">自动读取本机 CLI 登录态，或填入 Token / 自定义 PowerShell JSON 脚本</div></div>
+            <button class="btn btn-primary" id="btn-add-custom">+ 添加自定义平台</button>
+          </div>
+          ${s.providers.map((p, idx) => {
+            const snap = appState.snapshots[p.id];
+            const stText = snap?.status === "ready"
+              ? `已连接 · 5h ${snap.fiveHour ? Math.round(snap.fiveHour.remainingPercent) + "%" : "--"} · 周 ${snap.weekly ? Math.round(snap.weekly.remainingPercent) + "%" : "--"}`
+              : (snap?.statusMessage || "待接入");
+            const tokenVal = draftTokens[p.id] ?? p.manualToken ?? "";
+            const cmdVal = draftCmds[p.id] ?? p.customCommand ?? "";
+            return `
+              <div class="card">
+                <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
+                  <span style="width:12px;height:12px;border-radius:50%;background:${COLOR_MAP[p.themeColor] || "#22d3ee"}"></span>
+                  <div style="flex:1"><div style="font-weight:700">${p.name} <span style="font-size:10px;color:var(--muted)">(${p.shortCode})</span></div><div class="desc">${stText}</div></div>
+                  <button class="btn" data-move="${p.id}:-1" ${idx === 0 ? "disabled" : ""}>↑</button>
+                  <button class="btn" data-move="${p.id}:1" ${idx === s.providers.length - 1 ? "disabled" : ""}>↓</button>
+                  <label><input type="checkbox" data-enable="${p.id}" ${p.isEnabled ? "checked" : ""}/> 启用</label>
+                </div>
+                <div class="row">
+                  <span class="desc">品牌配色</span>
+                  <div class="swatches">
+                    ${Object.entries(COLOR_MAP).map(([k, hex]) => `<span class="swatch ${p.themeColor === k ? "active" : ""}" style="background:${hex}" data-color="${p.id}:${k}"></span>`).join("")}
+                  </div>
+                </div>
+                ${p.kind === "custom" ? `
+                  <div class="row">
+                    <input type="text" style="flex:1;font-family:Consolas,monospace" placeholder='powershell 输出 JSON: {"5h":80,"weekly":65}' value="${cmdVal.replace(/"/g, "&quot;")}" data-cmd="${p.id}"/>
+                    <button class="btn btn-primary" data-save-test="${p.id}">保存并测试</button>
+                    <button class="btn btn-danger" data-del="${p.id}">删除</button>
+                  </div>
+                ` : (p.kind !== "antigravity" ? `
+                  <div class="row">
+                    <input type="password" style="flex:1" placeholder="留空自动读取本机 CLI 凭证，或粘贴手动 Token" value="${tokenVal.replace(/"/g, "&quot;")}" data-token="${p.id}"/>
+                    <button class="btn btn-primary" data-save-test="${p.id}">保存并测试</button>
+                  </div>
+                ` : `
+                  <div class="row"><span class="desc">自动调用本机 agy usage --json</span><button class="btn" data-test="${p.id}">立即测试</button></div>
+                `)}
+              </div>`;
+          }).join("")}
+        `;
+      } else if (tab === "appearance") {
+        const thresholds = [0, 5, 10, 15, 20, 25, 30, 40, 50, 60, 70, 80];
+        el.innerHTML = `
+          <div class="section-title">同心圆视觉参数</div>
+          <div class="card">
+            <div class="row">
+              <div><div style="font-weight:600">同心圆同时显示上限</div><div class="desc">最多 4 环以保持精致克制，超出平台仍在展开卡片展示</div></div>
+              <div class="seg-group">
+                ${[1, 2, 3, 4].map((n) => `<button class="seg-btn ${s.maxConcentricRings === n ? "active" : ""}" data-cap="${n}">${n} 环</button>`).join("")}
+              </div>
+            </div>
+            <div class="row">
+              <div><div style="font-weight:600">自动隐藏未登录平台的空环</div><div class="desc">仅隐藏未配置平台，短暂错误保留旧数据不闪退</div></div>
+              <input type="checkbox" id="chk-hide-unconf" ${s.hideUnconfiguredRings ? "checked" : ""}/>
+            </div>
+          </div>
+
+          <div class="section-title">额度低余量闪烁报警</div>
+          <div class="card">
+            <div class="row">
+              <div><div style="font-weight:600">开启低额度红光呼吸闪烁提示</div><div class="desc">点击查看详情或鼠标移入查看后自动关闭</div></div>
+              <input type="checkbox" id="chk-alert" ${s.quotaAlertEnabled ? "checked" : ""}/>
+            </div>
+            <div class="row">
+              <div><div style="font-weight:600">周额度报警阈值</div></div>
+              <select id="sel-wk-th">${thresholds.map((v) => `<option value="${v}" ${s.weeklyAlertThreshold === v ? "selected" : ""}>${v === 0 ? "关闭" : `≤ ${v}%`}</option>`).join("")}</select>
+            </div>
+            <div class="row">
+              <div><div style="font-weight:600">5h 短期额度报警阈值</div></div>
+              <select id="sel-fh-th">${thresholds.map((v) => `<option value="${v}" ${s.fiveHourAlertThreshold === v ? "selected" : ""}>${v === 0 ? "关闭" : `≤ ${v}%`}</option>`).join("")}</select>
+            </div>
+            <div class="row">
+              <span class="desc">预览桌面红光呼吸闪烁提示</span>
+              <button class="btn btn-danger" id="btn-test-alert">测试闪烁效果</button>
+            </div>
+          </div>
+
+          <div class="section-title">贴边自动隐身（Edge Auto-Peek）</div>
+          <div class="card">
+            <div class="row">
+              <div><div style="font-weight:600">拖到屏幕左/右边缘自动隐藏为小耳片</div><div class="desc">缩进为 14px 半透明竖条，鼠标移入自动弹出</div></div>
+              <input type="checkbox" id="chk-edge" ${s.edgeAutoHideEnabled ? "checked" : ""}/>
+            </div>
+            <div class="row">
+              <div><div style="font-weight:600">悬浮窗始终置顶</div></div>
+              <input type="checkbox" id="chk-top" ${s.alwaysOnTop ? "checked" : ""}/>
+            </div>
+            <div class="row">
+              <span style="font-weight:600">快捷停靠</span>
+              <div style="display:flex;gap:6px">
+                <button class="btn" data-snap="dockRightEdge">贴靠右边缘</button>
+                <button class="btn" data-snap="dockLeftEdge">贴靠左边缘</button>
+                <button class="btn" data-snap="topRightFloating">右上悬浮</button>
+              </div>
+            </div>
+          </div>
+        `;
+      } else {
+        el.innerHTML = `
+          <div class="section-title">开源信息</div>
+          <div class="card">
+            <div style="font-weight:700;margin-bottom:6px">LumaQuota v1.0.0 (Windows Edition) · MIT License</div>
+            <div class="desc" style="line-height:1.6">
+              原生 Rust + Tauri 2 构建，1:1 还原 macOS 端单轨双层同心圆、背后滑出毛玻璃抽屉、贴边自动隐身小耳片与自定义低额度报警。零中转服务器，纯本地读取官方 CLI 凭证。
+            </div>
+          </div>
+        `;
+      }
+      bindEvents();
+    }
+
+    function bindEvents() {
+      const s = appState.settings;
+      document.querySelectorAll("[data-enable]").forEach((cb) => cb.addEventListener("change", () => {
+        const p = s.providers.find((x) => x.id === cb.dataset.enable);
+        if (p) { p.isEnabled = cb.checked; commitSettings(); }
+      }));
+      document.querySelectorAll("[data-move]").forEach((btn) => btn.addEventListener("click", () => {
+        const [id, dir] = btn.dataset.move.split(":");
+        const i = s.providers.findIndex((x) => x.id === id);
+        const j = i + Number(dir);
+        if (i >= 0 && j >= 0 && j < s.providers.length) {
+          [s.providers[i], s.providers[j]] = [s.providers[j], s.providers[i]];
+          commitSettings();
+        }
+      }));
+      document.querySelectorAll("[data-color]").forEach((sw) => sw.addEventListener("click", () => {
+        const [id, color] = sw.dataset.color.split(":");
+        const p = s.providers.find((x) => x.id === id);
+        if (p) { p.themeColor = color; commitSettings(); }
+      }));
+      document.querySelectorAll("[data-token]").forEach((inp) => inp.addEventListener("input", () => {
+        draftTokens[inp.dataset.token] = inp.value;
+      }));
+      document.querySelectorAll("[data-cmd]").forEach((inp) => inp.addEventListener("input", () => {
+        draftCmds[inp.dataset.cmd] = inp.value;
+      }));
+      document.querySelectorAll("[data-save-test]").forEach((btn) => btn.addEventListener("click", async () => {
+        const id = btn.dataset.saveTest;
+        const p = s.providers.find((x) => x.id === id);
+        if (!p) return;
+        if (id in draftTokens) p.manualToken = draftTokens[id];
+        if (id in draftCmds) p.customCommand = draftCmds[id];
+        delete draftTokens[id]; delete draftCmds[id];
+        await commitSettings();
+        appState = await invoke("refresh_provider", { id });
+        render();
+      }));
+      document.querySelectorAll("[data-test]").forEach((btn) => btn.addEventListener("click", async () => {
+        appState = await invoke("refresh_provider", { id: btn.dataset.test });
+        render();
+      }));
+      document.querySelectorAll("[data-del]").forEach((btn) => btn.addEventListener("click", () => {
+        s.providers = s.providers.filter((x) => x.id !== btn.dataset.del);
+        commitSettings();
+      }));
+      document.getElementById("btn-add-custom")?.addEventListener("click", () => {
+        const id = "custom-" + Math.random().toString(36).slice(2, 8);
+        s.providers.push({
+          id, kind: "custom", name: "Custom AI", shortCode: "CST", glyph: "C",
+          themeColor: "emeraldGreen", isEnabled: true, showInRings: true,
+          refreshSeconds: 60, manualToken: "",
+          customCommand: `Write-Output '{"5h": 85, "weekly": 70, "plan": "Custom"}'`
+        });
+        commitSettings();
+      });
+      document.querySelectorAll("[data-cap]").forEach((btn) => btn.addEventListener("click", () => {
+        s.maxConcentricRings = Number(btn.dataset.cap);
+        commitSettings();
+      }));
+      document.getElementById("chk-hide-unconf")?.addEventListener("change", (e) => { s.hideUnconfiguredRings = e.target.checked; commitSettings(); });
+      document.getElementById("chk-alert")?.addEventListener("change", (e) => { s.quotaAlertEnabled = e.target.checked; commitSettings(); });
+      document.getElementById("sel-wk-th")?.addEventListener("change", (e) => { s.weeklyAlertThreshold = Number(e.target.value); commitSettings(); });
+      document.getElementById("sel-fh-th")?.addEventListener("change", (e) => { s.fiveHourAlertThreshold = Number(e.target.value); commitSettings(); });
+      document.getElementById("btn-test-alert")?.addEventListener("click", () => invoke("trigger_test_alert"));
+      document.getElementById("chk-edge")?.addEventListener("change", (e) => { s.edgeAutoHideEnabled = e.target.checked; commitSettings(); });
+      document.getElementById("chk-top")?.addEventListener("change", (e) => { s.alwaysOnTop = e.target.checked; commitSettings(); });
+      document.querySelectorAll("[data-snap]").forEach((btn) => btn.addEventListener("click", () => invoke("snap_preset", { preset: btn.dataset.snap })));
+    }
+
+    document.querySelectorAll(".tab-btn").forEach((b) => b.addEventListener("click", () => {
+      document.querySelectorAll(".tab-btn").forEach((x) => x.classList.remove("active"));
+      b.classList.add("active");
+      tab = b.dataset.tab;
+      render();
+    }));
+    document.getElementById("btn-refresh-all").addEventListener("click", async () => {
+      appState = await invoke("refresh_all", { force: true });
+      render();
+    });
+
+    load();
+  </script>
+</body>
+</html>

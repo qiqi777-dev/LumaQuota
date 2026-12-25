@@ -1,0 +1,106 @@
+name: Build & Release (macOS Universal + Windows x64)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build macOS Universal (arm64 + x86_64)
+    runs-on: macos-15-intel
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run automated regression suite (36 tests)
+        run: |
+          SDK="$(xcrun --show-sdk-path)"
+          HOST_ARCH="$(uname -m)"
+          mkdir -p .build/tests
+          SWIFT_NO_MAIN=($(find Sources/LumaQuota -name '*.swift' ! -name 'LumaQuotaApp.swift' | sort))
+          swiftc "${SWIFT_NO_MAIN[@]}" scripts/run_tests.swift -parse-as-library -sdk "$SDK" -target "${HOST_ARCH}-apple-macosx14.0" -framework AppKit -framework SwiftUI -framework Combine -framework CFNetwork -framework QuartzCore -framework Security -framework ServiceManagement -o .build/tests/LumaQuotaRegressionTests
+          .build/tests/LumaQuotaRegressionTests
+
+      - name: Package macOS Universal DMG & ZIP
+        run: |
+          chmod +x scripts/package_release.sh
+          ./scripts/package_release.sh
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumaquota-macos
+          path: |
+            release/LumaQuota-macOS-Universal.dmg
+            release/LumaQuota-macOS-Universal.zip
+
+  build-windows:
+    name: Build Windows x64 (Tauri 2 Native)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: windows/src-tauri
+
+      - name: Build Windows installers & portable binary (prebuilt Tauri CLI v2)
+        working-directory: windows
+        run: npx --yes @tauri-apps/cli@^2 build
+
+      - name: Prepare Windows release bundle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-win | Out-Null
+          Copy-Item "windows/src-tauri/target/release/bundle/nsis/*.exe" "release-win/LumaQuota-Windows-x64-Setup.exe" -ErrorAction SilentlyContinue
+          Copy-Item "windows/src-tauri/target/release/bundle/msi/*.msi" "release-win/LumaQuota-Windows-x64.msi" -ErrorAction SilentlyContinue
+          Compress-Archive -Path "windows/src-tauri/target/release/lumaquota.exe" -DestinationPath "release-win/LumaQuota-Windows-x64-Portable.zip" -Force
+          Get-ChildItem release-win
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumaquota-windows
+          path: release-win/*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-macos, build-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download macOS artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: lumaquota-macos
+          path: artifacts
+
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: lumaquota-windows
+          path: artifacts
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: artifacts/*
+          body: |
+            ## LumaQuota ${{ github.ref_name }}
+
+            ### 📦 Downloads / 下载安装
+            - **macOS (Apple Silicon M-series + Intel Universal, macOS 14+)**: `LumaQuota-macOS-Universal.dmg` or `LumaQuota-macOS-Universal.zip`
+            - **Windows 10 / 11 (x64)**: `LumaQuota-Windows-x64-Setup.exe` / `LumaQuota-Windows-x64.msi` / `LumaQuota-Windows-x64-Portable.zip`
+
+            > **macOS First Launch / 首次打开提示**: Since this open-source build is ad-hoc signed, if macOS Gatekeeper warns about an unidentified developer, right-click `LumaQuota.app` → **Open**, or run: `xattr -cr /Applications/LumaQuota.app`.
