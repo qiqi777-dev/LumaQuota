@@ -3,7 +3,7 @@
   const invoke = tauri?.core?.invoke;
   const listen = tauri?.event?.listen;
 
-  // Fixed generous transparent canvas (1:1 with macOS FloatingQuotaController — zero resize clipping or right-anchor jitter!)
+  // Must match the logical window size in tauri.conf.json and the stage padding.
   const CANVAS_W = 480;
   const CANVAS_H = 620;
   const SHADOW_MARGIN = 34;
@@ -109,9 +109,12 @@
     snapshots: {},
     cachedIds: new Set(),
     mode: "orb", // "sliver" | "orb" | "expanded"
-    hoverTarget: null,
+    refreshing: false,
+    showResetTime: false,
+    hoverTimer: null,
+    pendingHover: null,
     activeDrawer: null,
-    lastDrawerMode: "",
+    drawerKey: "",
     isHoverOrb: false,
     isHoverDrawer: false,
     isContextMenuOpen: false,
@@ -157,18 +160,33 @@
   const orbEl = document.getElementById("orb-layer");
   const expandedEl = document.getElementById("expanded-layer");
 
-  // Pixel-snapped 1:1 SVG vector icons (Apple SF Symbols proportions — razor-sharp at 96/144/192 DPI!)
+  // Use one icon grid for the widget, including the small drawer controls.
+  function icon(paths, size = 16, weight = 1.7) {
+    return `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${weight}" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
+  }
+
   const ICON_SVG = {
-    refresh: `<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M11.6 7a4.6 4.6 0 1 1-1.2-3.1"/><polyline points="11.6 2.1 11.6 4.9 8.8 4.9"/></svg>`,
-    refreshSm: `<svg width="11" height="11" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M11.6 7a4.6 4.6 0 1 1-1.2-3.1"/><polyline points="11.6 2.1 11.6 4.9 8.8 4.9"/></svg>`,
-    settings: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>`,
-    orb: `<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="7" cy="7" r="5.1"/><circle cx="7" cy="7" r="2.1"/></svg>`,
-    ringPin: `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.35"><circle cx="6" cy="6" r="4.4"/><circle cx="6" cy="6" r="1.75"/></svg>`,
-    ringUnpin: `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.35"><circle cx="6" cy="6" r="4.4"/></svg>`,
-    sort: `<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4.7 3v8M2.7 5l2-2 2 2M9.3 11V3M7.3 9l2 2 2-2"/></svg>`,
-    expand: `<svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="7.2 2 10 2 10 4.8"/><polyline points="4.8 10 2 10 2 7.2"/><line x1="10" y1="2" x2="6.8" y2="5.2"/><line x1="2" y1="10" x2="5.2" y2="6.8"/></svg>`,
-    up: `<svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 7.5 6 4.5 9 7.5"/></svg>`,
-    down: `<svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 4.5 6 7.5 9 4.5"/></svg>`,
+    refresh: icon('<path d="M20 10a8 8 0 1 0-.8 6M20 4v6h-6"/>'),
+    settings: icon('<path d="m10 3-1 2.2-2 .9-2.3-.5-2 3.6L4.2 11v2l-1.5 1.8 2 3.6 2.3-.5 2 .9 1 2.2h4l1-2.2 2-.9 2.3.5 2-3.6-1.5-1.8v-2l1.5-1.8-2-3.6-2.3.5-2-.9L14 3z"/><circle cx="12" cy="12" r="3.2"/>', 18),
+    orb: icon('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5"/>', 18),
+    ringPin: icon('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/>', 14, 2),
+    ringUnpin: icon('<circle cx="12" cy="12" r="9"/><path d="M8 12h8m-4-4v8"/>', 14, 2),
+    sort: icon('<path d="M7 20V4L3 8m4-4 4 4m6-4v16l-4-4m4 4 4-4"/>', 14),
+    check: icon('<path d="m4 12 5 5L20 6"/>', 14, 2),
+    expand: icon('<path d="M15 4h5v5M9 20H4v-5M20 4l-6.5 6.5M4 20l6.5-6.5"/>', 15, 2),
+    up: icon('<path d="m5 15 7-7 7 7"/>', 14, 2),
+    down: icon('<path d="m5 9 7 7 7-7"/>', 14, 2),
+    clock: icon('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>', 13, 1.9),
+    warning: icon('<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5M12 16h.01"/>', 14, 2),
+    overview: icon('<rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1.5"/><rect x="14" y="3.5" width="6.5" height="6.5" rx="1.5"/><rect x="3.5" y="14" width="6.5" height="6.5" rx="1.5"/><rect x="14" y="14" width="6.5" height="6.5" rx="1.5"/>', 17),
+    add: icon('<path d="M12 4v16M4 12h16"/>', 19),
+  };
+
+  const marks = {
+    antigravity: icon('<path d="M12 1C13.2 8.6 15.4 10.8 23 12 15.4 13.2 13.2 15.4 12 23 10.8 15.4 8.6 13.2 1 12 8.6 10.8 10.8 8.6 12 1Z" fill="currentColor" stroke="none"/>'),
+    claude: icon('<path d="M12 2v20M2 12h20M7 3.3l10 17.4M3.3 7l17.4 10M3.3 17 20.7 7M7 20.7 17 3.3"/>', 16, 2.4),
+    codex: icon('<path d="m7 6-5 6 5 6m10-12 5 6-5 6M14 4l-4 16"/>', 16, 2.4),
+    opencodeGo: icon('<path d="M4 3h16v18H4zM9 9h6v6H9z"/>', 15, 2.5),
   };
 
   function escHtml(str) {
@@ -219,15 +237,24 @@
   }
 
   function formatUpdatedAgo(cards) {
-    let latest = 0;
-    for (const c of cards) {
-      if (c.fetchedAtMs && c.fetchedAtMs > latest) latest = c.fetchedAtMs;
-    }
+    const latest = Math.max(0, ...cards.filter(c => c.status === "ready").map(c => c.fetchedAtMs || 0));
     if (!latest) return "等待同步";
-    const secs = Math.max(0, Math.floor((Date.now() - latest) / 1000));
-    if (secs < 10) return "刚刚更新";
-    if (secs < 60) return `${secs}秒前`;
-    return `${Math.floor(secs / 60)}分钟前`;
+    const minutes = Math.max(0, Math.floor((Date.now() - latest) / 60000));
+    if (minutes === 0) return "刚刚更新";
+    if (minutes < 60) return `${minutes} 分钟前更新`;
+    if (minutes < 1440) return `${Math.floor(minutes / 60)} 小时前更新`;
+    return `${Math.floor(minutes / 1440)} 天前更新`;
+  }
+
+  function percent(win) {
+    return Math.min(100, Math.max(0, Math.round(win.remainingPercent)));
+  }
+
+  function resetTime(iso) {
+    const d = new Date(iso);
+    if (!iso || !Number.isFinite(d.getTime())) return "";
+    const time = d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+    return d.toDateString() === new Date().toDateString() ? time : `${d.getMonth() + 1}/${d.getDate()} ${time}`;
   }
 
   function shortStatusLabel(status) {
@@ -342,34 +369,17 @@
     return Math.round(base * effectiveUIScale());
   }
 
-  function isLowDpiMonitor() {
-    const scale = state.monitor.scaleFactor || window.devicePixelRatio || 1;
-    return scale <= 1.25;
-  }
-
   function applyTypographyVars() {
-    const uiS = effectiveUIScale();
-    const low = isLowDpiMonitor();
+    const ui = Math.min(1.18, effectiveUIScale());
     const root = document.documentElement.style;
-    root.setProperty("--ui-scale", String(uiS));
-    // Exact integer px font sizes with 12px CJK legibility floor on 1x (96 DPI) Windows screens!
-    root.setProperty("--fs-exp-title", `${Math.round(Math.max(low ? 15 : 14, 14 * uiS))}px`);
-    root.setProperty("--fs-exp-sub", `${Math.round(Math.max(low ? 12 : 10, 10.5 * uiS))}px`);
-    root.setProperty("--fs-card-name", `${Math.round(Math.max(low ? 13 : 12, 12.5 * uiS))}px`);
-    root.setProperty("--fs-bar-label", `${Math.round(Math.max(low ? 12 : 10, 10.5 * uiS))}px`);
-    root.setProperty("--fs-bar-pct", `${Math.round(Math.max(low ? 12 : 11, 11.5 * uiS))}px`);
-    root.setProperty("--fs-bar-reset", `${Math.round(Math.max(low ? 12 : 10, 10.5 * uiS))}px`);
-    root.setProperty("--fs-meta", `${Math.round(Math.max(low ? 12 : 10, 10.5 * uiS))}px`);
-    root.setProperty("--fs-badge", `${Math.round(Math.max(low ? 11 : 10, 10 * uiS))}px`);
-    root.setProperty("--fs-drawer-title", `${Math.round(Math.max(low ? 13 : 12, 12 * uiS))}px`);
-    root.setProperty("--fs-drawer-big", `${Math.round(Math.max(18, 17.5 * uiS))}px`);
-    root.setProperty("--fs-drawer-sub", `${Math.round(Math.max(low ? 12 : 11, 11 * uiS))}px`);
-    root.setProperty("--fs-drawer-row", `${Math.round(Math.max(low ? 12 : 10, 10.5 * uiS))}px`);
+    root.setProperty("--ui-scale", String(ui));
+    for (const [token, base] of Object.entries({ title: 16, name: 14, value: 14, meta: 12, small: 11, drawer: 13 })) {
+      root.setProperty(`--fs-${token}`, `${Math.round(base * ui)}px`);
+    }
   }
 
   function expandedCardWidth() {
-    const base = isLowDpiMonitor() ? 332 : 316;
-    return Math.round(base * Math.min(1.18, effectiveUIScale()));
+    return Math.min(404, Math.round(344 * effectiveUIScale()));
   }
 
   function maxExpandedCardHeight() {
@@ -400,21 +410,16 @@
     return { w: d, h: d };
   }
 
+  // Keep the buttons stationary when crossing rings. Extra rows grow away
+  // from the nearest screen edge, inside the same transparent hit region.
   function computeDrawerMetrics(rings, diameter) {
-    const uiS = Math.min(1.18, effectiveUIScale());
-    const low = isLowDpiMonitor();
-    const hasLongCode = rings.some((r) => compactRingCode(r, rings).length > 3);
-    const isOverview = state.activeDrawer?.type === "center";
-    const baseOverviewW = low ? (hasLongCode ? 196 : 186) : (hasLongCode ? 174 : 164);
-    const baseSingleW = low ? 176 : 158;
-    const visW = Math.round((isOverview ? baseOverviewW : baseSingleW) * uiS);
-    const tuck = 22;
-    const totalW = visW + tuck;
-    const h = Math.min(
-      Math.max(Math.round((low ? 84 : 74) * uiS), diameter - 4),
-      Math.round((isOverview ? (38 + Math.max(2, rings.length) * (low ? 20 : 18.5)) : (low ? 92 : 88)) * uiS)
-    );
-    return { visW, tuck, totalW, h };
+    const ui = Math.min(1.18, effectiveUIScale());
+    const visW = Math.min(Math.round(224 * ui), CANVAS_W - 2 * SHADOW_MARGIN - diameter - EDGE_GAP);
+    const tuck = Math.round(diameter * 0.32);
+    const h = Math.max(diameter - 6, Math.round((44 + 21 * Math.max(2, rings.length)) * ui));
+    const top = state.settings.anchorTop ? Math.max(0, Math.round((diameter - h) / 2))
+      : Math.min(diameter - h, Math.round((diameter - h) / 2));
+    return { visW, tuck, totalW: visW + tuck, h, top };
   }
 
   function alertFlags(snap) {
@@ -505,7 +510,6 @@
     if (isShownOnRing) {
       target.showInRings = false;
       state.slotHint = null;
-      state.settings = next;
       await invoke("save_app_settings", { settings: next });
       return;
     }
@@ -522,7 +526,7 @@
     }
 
     const hiddenUnconf = next.providers.filter((p) => p.isEnabled && p.showInRings && !visibleIds.has(p.id));
-    let pinnedCount = next.providers.filter((p) => p.isEnabled && p.showInRings).length;
+    const pinnedCount = next.providers.filter((p) => p.isEnabled && p.showInRings).length;
     let toRelease = Math.max(0, pinnedCount - (cap - 1));
     for (const h of hiddenUnconf) {
       if (toRelease <= 0) break;
@@ -532,7 +536,6 @@
     target.isEnabled = true;
     target.showInRings = true;
     state.slotHint = null;
-    state.settings = next;
     await invoke("save_app_settings", { settings: next });
   }
 
@@ -553,11 +556,10 @@
     const j = next.providers.findIndex((p) => p.id === neighborId);
     if (i < 0 || j < 0) return;
     [next.providers[i], next.providers[j]] = [next.providers[j], next.providers[i]];
-    state.settings = next;
     await invoke("save_app_settings", { settings: next });
   }
 
-  // MARK: - Analytical Click-Through Hit Regions (Synced to Native Win32 Cursor Loop)
+  // Click-through regions for the native cursor loop
 
   function syncHitRegions() {
     if (!invoke || !state.settings) return;
@@ -594,7 +596,7 @@
       }
       if (state.activeDrawer && rings.length >= 2 && !state.dragging) {
         const dm = computeDrawerMetrics(rings, w);
-        const drawerTop = shellTop + Math.round((h - dm.h) / 2);
+        const drawerTop = shellTop + dm.top;
         const dockRight = s.anchorRight !== false;
         const drawerLeft = dockRight
           ? (shellLeft - dm.visW)
@@ -637,7 +639,7 @@
     invoke("set_hit_regions", { regions }).catch(() => {});
   }
 
-  // MARK: - Fixed-Canvas Pixel-Snapped Window Positioning (Zero Resize Clipping!)
+  // Fixed-canvas positioning
 
   function syncWindowBounds(overrideMonitor = null) {
     state.boundsQueue = state.boundsQueue
@@ -654,13 +656,15 @@
     if (!mon) {
       try {
         mon = await invoke("get_monitor_info", {
-          pointX: typeof s.anchorX === "number" ? s.anchorX : null,
+          // A right-edge anchor is the next display's first pixel.
+          pointX: typeof s.anchorX === "number" ? s.anchorX + (s.dockedEdge === "right" ? -1 : s.dockedEdge === "left" ? 1 : 0) : null,
           pointY: typeof s.anchorY === "number" ? s.anchorY : null,
         });
       } catch (_) {
         mon = state.monitor;
       }
     }
+    if (state.dragging || s !== state.settings) return;
     if (mon) {
       state.monitor = mon;
     }
@@ -732,7 +736,7 @@
     syncHitRegions();
   }
 
-  // MARK: - Persistent-DOM 120Hz+ SVG Concentric Rings Renderer (Zero innerHTML Thrash & Zero 0% Dot!)
+  // Keep the SVG structure when only percentages or hover state change.
 
   function renderOrb(rings, diameter) {
     const count = rings.length;
@@ -742,7 +746,8 @@
     if (count === 0) {
       state.lastOrbKey = "empty";
       state.lastCenterKey = "";
-      orbEl.innerHTML = `<div class="orb-center"><div style="font-size:16px;opacity:.78">+</div><div style="font-size:11px;opacity:.75">配置平台</div></div>`;
+      orbEl._metrics = null;
+      orbEl.innerHTML = `<div class="orb-center empty-orb">${ICON_SVG.add}<span>${activeCards().length ? "选择圆环" : "配置平台"}</span></div>`;
       return;
     }
 
@@ -836,9 +841,9 @@
       if (fhEl) {
         fhEl.setAttribute("stroke-dasharray", showFh ? `${(circ * fhFrac).toFixed(2)} ${circ.toFixed(2)}` : `0 ${circ.toFixed(2)}`);
         fhEl.setAttribute("opacity", showFh ? "1" : "0");
-        const glowHex = isLightGlass() ? "44" : "88";
+        const glowHex = isLightGlass() ? "25" : "52";
         fhEl.style.filter = showFh
-          ? `drop-shadow(0 0 ${flashing ? 5.0 : (focusedId === snap.id ? 4.5 : 3.2)}px ${flashing ? "#ff4257" : pal.c1}${glowHex})`
+          ? `drop-shadow(0 0 ${flashing ? 4 : (focusedId === snap.id ? 3 : 1.8)}px ${flashing ? "#ff4257" : pal.c1}${glowHex})`
           : "none";
       }
 
@@ -878,33 +883,35 @@
       const pal = resolvedPalette(only);
       const fl = alertFlags(only);
       const flash = isFlashing(only.id);
-      const fhVal = Math.round(only.fiveHour?.remainingPercent ?? only.weekly?.remainingPercent ?? 0);
+      const main = only.fiveHour || only.weekly;
+      const fhVal = main ? percent(main) : null;
       const wkVal = only.weekly ? Math.round(only.weekly.remainingPercent) : null;
       const brandEl = orbEl.querySelector(".orb-brand");
       const pctEl = orbEl.querySelector(".orb-pct");
       const wkLabelEl = orbEl.querySelector(".orb-wk");
       if (brandEl) {
         brandEl.textContent = compactRingCode(only, rings);
-        brandEl.style.color = pal.c1;
+        brandEl.style.color = "var(--ink-brand)";
+        orbEl.style.setProperty("--brand", pal.c1);
       }
       if (pctEl) {
-        if (only.status === "ready") {
+        if (only.status === "ready" && main) {
           pctEl.textContent = `${fhVal}%`;
           pctEl.style.fontSize = "";
           pctEl.style.color = (fl.fh || (flash && !fl.wk)) ? "var(--alert-text)" : "var(--fg-primary)";
         } else {
           pctEl.textContent = shortStatusLabel(only.status);
-          pctEl.style.fontSize = "11px";
+          pctEl.style.fontSize = "12px";
           pctEl.style.color = "var(--fg-secondary)";
         }
       }
       if (wkLabelEl) {
         if (only.status === "ready" && wkVal !== null && only.fiveHour) {
-          wkLabelEl.textContent = `周${wkVal}%`;
-          wkLabelEl.style.color = fl.wk ? "var(--alert-text)" : pal.wk;
+          wkLabelEl.textContent = `周 ${wkVal}%`;
+          wkLabelEl.style.color = fl.wk ? "var(--alert-text)" : "var(--fg-secondary)";
           wkLabelEl.style.display = "";
-        } else if (only.status === "ready" && only.fiveHour) {
-          wkLabelEl.textContent = only.fiveHour.label;
+        } else if (only.status === "ready" && (only.fiveHour || only.weekly)) {
+          wkLabelEl.textContent = only.fiveHour?.label || "周额度";
           wkLabelEl.style.color = "var(--fg-secondary)";
           wkLabelEl.style.display = "";
         } else {
@@ -931,8 +938,7 @@
 
     let html = "";
     if (isCenterHover) {
-      const sz = Math.min(24, Math.round(innerR * 1.45));
-      html = `<div style="width:${sz}px;height:${sz}px;border-radius:50%;background:var(--center-hover-bg);display:flex;align-items:center;justify-content:center;font-size:10px;color:var(--fg-primary)">⊞</div>`;
+      html = `<div class="center-overview">${ICON_SVG.overview}</div>`;
     } else {
       const ready = rings.filter((r) => r.status === "ready");
       const lowest = ready.reduce((best, r) => {
@@ -945,18 +951,17 @@
         const pal = resolvedPalette(target);
         const fl = alertFlags(target);
         const flash = isFlashing(target.id);
-        const val = target.status === "ready" ? `${Math.round(target.fiveHour?.remainingPercent ?? target.weekly?.remainingPercent ?? 0)}%` : "--";
+        const win = target.fiveHour || target.weekly;
+        const val = target.status === "ready" && win ? `${percent(win)}%` : "—";
+        const reset = formatReset(win?.resetIso);
+        const showReset = !hoveredSnap && hole >= 48 && reset && reset.length <= 5 && target.status === "ready";
         const code = compactRingCode(target, rings);
-        const rst = formatReset(target.fiveHour?.resetIso || target.weekly?.resetIso);
-        const sub = hoveredSnap ? (rst || "当前") : (rst || "最低");
-        const glowRgb = flash ? "255, 66, 87" : pal.rgb;
-        const glowAlpha = isLightGlass() ? (hoveredSnap ? 0.12 : 0.06) : (hoveredSnap ? 0.18 : 0.09);
-        const pctSize = spacious ? "13px" : (hole >= 36 ? "11px" : "10px");
-        const holePx = Math.round(hole);
-        return `<div class="orb-center-multi" style="width:${holePx}px;height:${holePx}px;background:radial-gradient(circle, rgba(${glowRgb},${glowAlpha}) 0%, transparent 72%)">
-          ${hole >= 35 ? `<div class="orb-center-code" style="color:${pal.c1}">${escHtml(code)}</div>` : ""}
-          <div class="orb-center-val ${flash ? "breathing" : ""}" style="font-size:${pctSize};color:${flash || fl.fh || fl.wk ? "var(--alert-text)" : "var(--fg-primary)"}">${val}</div>
-          ${spacious ? `<div class="orb-center-sub">${escHtml(sub)}</div>` : ""}
+        const pctSize = Math.min(17, Math.floor(hole / (val.length > 3 ? 3 : 2.42)));
+        const label = code.length > 4 ? target.shortCode : code;
+        return `<div class="orb-center-multi" style="--brand:${pal.c1}">
+          ${hole >= 35 ? `<div class="orb-center-code">${escHtml(label)}</div>` : ""}
+          <div class="orb-center-val ${flash ? "breathing" : ""}" style="font-size:${pctSize}px;color:${flash || fl.fh || (!target.fiveHour && fl.wk) ? "var(--alert-text)" : "var(--fg-primary)"}">${val}</div>
+          ${showReset ? `<div class="orb-center-sub">${escHtml(reset)}</div>` : ""}
         </div>`;
       };
 
@@ -1012,17 +1017,17 @@
             if (!w?.resetIso) continue;
             const ms = Date.parse(w.resetIso);
             if (Number.isFinite(ms) && ms > Date.now() && (!best || ms < best.ms)) {
-              best = { snap: r, ms, text: formatReset(w.resetIso) };
+              best = { snap: r, window: w, ms, text: formatReset(w.resetIso) };
             }
           }
         }
         if (best && best.text) {
           const pal = resolvedPalette(best.snap);
           const flash = isFlashing(best.snap.id);
-          const pct = Math.round(best.snap.fiveHour?.remainingPercent ?? best.snap.weekly?.remainingPercent ?? 0);
+          const pct = percent(best.window);
           const holePx = Math.round(hole);
           html = `<div class="orb-center-multi" style="width:${holePx}px;height:${holePx}px;background:radial-gradient(circle, rgba(${flash ? "255,66,87" : pal.rgb},0.12) 0%, transparent 72%)">
-            ${spacious ? `<div class="orb-center-code" style="color:${pal.c1}">↻ ${escHtml(compactRingCode(best.snap, rings))}</div>` : ""}
+            ${spacious ? `<div class="orb-center-code" style="--brand:${pal.c1}">${escHtml(best.snap.shortCode)}</div>` : ""}
             <div class="orb-center-val" style="font-size:${spacious ? "11px" : "10px"};color:${flash ? "var(--alert-text)" : "var(--fg-primary)"}">${escHtml(best.text)}</div>
             ${spacious ? `<div class="orb-center-sub">${pct}%</div>` : ""}
           </div>`;
@@ -1066,8 +1071,11 @@
       const pal = resolvedPalette(snap);
       const fl = isFlashing(snap.id);
       const col = fl ? "#ff4257" : pal.c1;
-      const fh = snap.status === "ready" ? Math.max(8, snap.fiveHour?.remainingPercent ?? snap.weekly?.remainingPercent ?? 16) : 16;
-      const wk = snap.status === "ready" && snap.fiveHour && snap.weekly ? Math.max(8, snap.weekly.remainingPercent) : 0;
+      const main = snap.status === "ready" && (snap.fiveHour || snap.weekly);
+      const fh = main ? percent(main) : 0;
+      const wk = main && snap.fiveHour && snap.weekly ? percent(snap.weekly) : 0;
+      seg.classList.toggle("unavailable", !main);
+      seg.classList.toggle("empty", !!main && !fh && !wk);
 
       seg.classList.toggle("alert-breathing", fl);
       const wkBar = seg.querySelector(".sliver-fill-wk");
@@ -1079,181 +1087,160 @@
       if (fhBar) {
         fhBar.style.height = `${fh}%`;
         fhBar.style.background = col;
-        fhBar.style.boxShadow = `0 0 ${fl ? 7 : 5}px ${col}`;
+        fhBar.style.boxShadow = fh ? `0 0 4px ${col}70` : "none";
       }
     });
+  }
+
+  function updateTimes(root) {
+    for (const el of root.querySelectorAll("[data-reset]")) {
+      const iso = el.dataset.reset;
+      const absolute = resetTime(iso);
+      const relative = formatReset(iso);
+      const clickable = el.tagName === "BUTTON";
+      const value = clickable && state.showResetTime && Date.parse(iso) > Date.now() ? absolute : relative;
+      const label = el.querySelector("span") || el;
+      if (label.textContent !== value) label.textContent = value;
+      el.title = relative === "即将重置" ? relative : `${absolute} 重置${clickable ? (state.showResetTime ? " · 点击查看倒计时" : " · 点击查看时间") : ""}`;
+      if (clickable) el.setAttribute("aria-label", `${value} 重置，切换时间格式`);
+    }
+  }
+
+  function progress(win, weekly = false) {
+    if (!win) return "";
+    return `<span class="bar-track" aria-hidden="true"><span class="bar-fill${weekly ? " weekly" : ""}" style="width:${percent(win)}%"></span></span>`;
+  }
+
+  function paletteVars(snap) {
+    const p = resolvedPalette(snap);
+    return `--brand:${p.c1};--tail:${p.c2};--week:${p.wk}`;
+  }
+
+  function drawerOverviewRow(snap, rings) {
+    const fh = snap.fiveHour;
+    const wk = snap.weekly;
+    const code = compactRingCode(snap, rings);
+    const flags = alertFlags(snap);
+    const data = snap.status === "ready" && (fh || wk);
+    return `<div class="drawer-overview-row" style="${paletteVars(snap)}" title="${escHtml(displayName(snap))}${snap.isStale ? " · 上次缓存" : ""}">
+      <span class="drawer-dot"></span>
+      <span class="drawer-code">${escHtml(code)}</span>
+      ${data ? `${progress(fh || wk, !fh)}
+        <strong class="${flags.fh ? "low" : ""}">${fh ? percent(fh) + "%" : "—"}</strong>
+        <span class="drawer-week ${flags.wk ? "low" : ""}">${wk ? "周 " + percent(wk) + "%" : "—"}</span>`
+        : `<span class="drawer-status ${snap.status === "error" ? "low" : ""}">${shortStatusLabel(snap.status)}</span>`}
+      ${snap.isStale ? `<span class="stale-mark">${ICON_SVG.clock}</span>` : ""}
+    </div>`;
+  }
+
+  function quotaRow(win, weekly, low, compact) {
+    const reset = win.resetIso;
+    const label = compact ? win.label : ({ "5h": "5 小时", "周": "周额度", "月": "月额度" }[win.label] || win.label);
+    const time = resetTime(reset);
+    const timeHtml = compact ? `<span class="bar-reset" data-reset="${escHtml(reset)}"></span>`
+      : `<button class="bar-reset" data-reset="${escHtml(reset)}">${ICON_SVG.clock}<span></span></button>`;
+    return `<div class="bar-row${low ? " low" : ""}">
+      <span class="bar-label">${escHtml(label)}</span>
+      ${progress(win, weekly)}
+      <strong class="bar-pct">${percent(win)}%</strong>
+      ${time ? timeHtml : '<span class="bar-reset missing">—</span>'}
+    </div>`;
+  }
+
+  function drawerDetail(snap) {
+    if (snap.status !== "ready" || (!snap.fiveHour && !snap.weekly)) {
+      const msg = escHtml(snap.statusMessage || shortStatusLabel(snap.status));
+      return `<div class="drawer-message" title="${msg}">${msg}</div>`;
+    }
+    const f = alertFlags(snap);
+    return (snap.fiveHour ? quotaRow(snap.fiveHour, false, f.fh, true) : "")
+      + (snap.weekly ? quotaRow(snap.weekly, true, f.wk, true) : "");
   }
 
   function renderDrawer(rings, diameter) {
     const open = state.mode === "orb" && rings.length >= 2 && state.activeDrawer && !state.dragging;
-    const dockRight = state.settings?.anchorRight !== false;
-    const gap = currentEdgeGap();
-    const uiS = effectiveUIScale();
-
-    drawerEl.classList.toggle("slide-left", dockRight);
-    drawerEl.classList.toggle("slide-right", !dockRight);
-
+    drawerEl.classList.toggle("hidden", !open);
+    drawerEl.inert = !open;
+    drawerEl.setAttribute("aria-hidden", String(!open));
     if (!open) {
-      drawerEl.classList.add("hidden");
-      drawerEl.setAttribute("aria-hidden", "true");
-      state.lastDrawerMode = "";
       syncHitRegions();
       return;
     }
 
+    const right = state.settings.anchorRight !== false;
+    const gap = currentEdgeGap();
     const dm = computeDrawerMetrics(rings, diameter);
-    drawerEl.style.width = `${dm.totalW}px`;
-    drawerEl.style.height = `${dm.h}px`;
-    drawerEl.style.top = `${Math.round((diameter - dm.h) / 2)}px`;
-
-    if (dockRight) {
-      drawerEl.style.right = `${diameter - dm.tuck + gap.right}px`;
-      drawerEl.style.left = "auto";
-      drawerEl.style.paddingRight = `${dm.tuck + 10}px`;
-      drawerEl.style.paddingLeft = "12px";
-    } else {
-      drawerEl.style.left = `${diameter - dm.tuck + gap.left}px`;
-      drawerEl.style.right = "auto";
-      drawerEl.style.paddingLeft = `${dm.tuck + 10}px`;
-      drawerEl.style.paddingRight = "12px";
-    }
-
-    drawerEl.classList.remove("hidden");
-    drawerEl.setAttribute("aria-hidden", "false");
-
-    if (state.activeDrawer.type === "ring") {
-      const snap = rings.find((r) => r.id === state.activeDrawer.id) || rings[0];
-      const pal = resolvedPalette(snap);
-      document.documentElement.style.setProperty("--drawer-accent-rgb", pal.rgb);
-      const fh = snap.fiveHour;
-      const wk = snap.weekly;
-      const mainWin = fh || wk;
-      const modeChanged = state.lastDrawerMode !== "ring";
-      state.lastDrawerMode = "ring";
-
-      // Persistent DOM when sweeping ring -> ring so mini progress bars glide elastically & text swaps with zero smear!
-      const existingSingle = !modeChanged && snap.status === "ready" && mainWin
-        ? drawerEl.querySelector(".drawer-single-ready")
-        : null;
-      if (existingSingle) {
-        const dotEl = existingSingle.querySelector(".drawer-dot");
-        const titleEl = existingSingle.querySelector(".drawer-title");
-        const bigEl = existingSingle.querySelector(".drawer-big");
-        const tagEl = existingSingle.querySelector(".drawer-tag");
-        const rMainEl = existingSingle.querySelector(".drawer-reset-main");
-        const fhBarEl = existingSingle.querySelector(".drawer-mini-fh");
-        const wkBarEl = existingSingle.querySelector(".drawer-mini-wk");
-        const subRowEl = existingSingle.querySelector(".drawer-sub");
-        if (dotEl) { dotEl.style.background = pal.c1; dotEl.style.boxShadow = `0 0 6px ${pal.c1}`; }
-        if (titleEl) titleEl.textContent = displayName(snap);
-        if (bigEl) bigEl.textContent = `${Math.round(mainWin.remainingPercent)}%`;
-        if (tagEl) { tagEl.textContent = mainWin.label; tagEl.style.color = pal.c1; }
-        if (rMainEl) rMainEl.textContent = formatReset(mainWin.resetIso);
-        if (fhBarEl) {
-          const pct = Math.round(mainWin.remainingPercent);
-          fhBarEl.style.width = pct > 0 ? `${Math.max(2, pct)}%` : "0%";
-          fhBarEl.style.background = pal.c1;
-        }
-        if (wkBarEl) {
-          const pct = fh && wk ? Math.round(wk.remainingPercent) : 0;
-          wkBarEl.style.width = pct > 0 ? `${Math.max(2, pct)}%` : "0%";
-          wkBarEl.style.background = pal.wk;
-        }
-        if (subRowEl) {
-          if (fh && wk) {
-            subRowEl.style.display = "flex";
-            const wkPctEl = subRowEl.querySelector(".drawer-wk-pct");
-            const rWkEl = subRowEl.querySelector(".drawer-reset-wk");
-            if (wkPctEl) { wkPctEl.textContent = `${Math.round(wk.remainingPercent)}%`; wkPctEl.style.color = pal.wk; }
-            if (rWkEl) rWkEl.textContent = formatReset(wk.resetIso);
-          } else {
-            subRowEl.style.display = "none";
-          }
-        }
-        syncHitRegions();
-        return;
-      }
-
-      const popCls = modeChanged ? "drawer-mode-pop" : "";
-      if (snap.status === "ready" && mainWin) {
-        const fhPct = Math.round(mainWin.remainingPercent);
-        const wkPct = fh && wk ? Math.round(wk.remainingPercent) : 0;
-        drawerEl.innerHTML = `<div class="drawer-single-ready ${popCls}">
-          <div class="drawer-header">
-            <span class="drawer-dot" style="background:${pal.c1};box-shadow:0 0 6px ${pal.c1}"></span>
-            <span class="drawer-title">${escHtml(displayName(snap))}</span>
-            <button class="drawer-btn" data-drawer-act="expand" title="展开全部详情">${ICON_SVG.expand}</button>
-          </div>
-          <div class="drawer-main">
-            <span class="drawer-big">${fhPct}%</span>
-            <span class="drawer-tag" style="color:${pal.c1}">${escHtml(mainWin.label)}</span>
-            <span class="drawer-reset drawer-reset-main">${escHtml(formatReset(mainWin.resetIso))}</span>
-          </div>
-          <div class="drawer-mini-track" style="margin:3px 0 2px">
-            <div class="drawer-mini-wk" style="width:${wkPct > 0 ? Math.max(2, wkPct) : 0}%;background:${pal.wk}"></div>
-            <div class="drawer-mini-fh" style="width:${fhPct > 0 ? Math.max(2, fhPct) : 0}%;background:${pal.c1}"></div>
-          </div>
-          <div class="drawer-sub" style="display:${fh && wk ? "flex" : "none"}">
-            <span style="color:var(--fg-secondary)">周额度</span>
-            <span class="drawer-wk-pct" style="font-weight:700;color:${pal.wk}">${wk ? Math.round(wk.remainingPercent) + "%" : ""}</span>
-            <span class="drawer-reset drawer-reset-wk">${wk ? escHtml(formatReset(wk.resetIso)) : ""}</span>
-          </div>
-        </div>`;
-      } else {
-        drawerEl.innerHTML = `<div class="${popCls}">
-          <div class="drawer-header">
-            <span class="drawer-dot" style="background:${pal.c1};box-shadow:0 0 6px ${pal.c1}"></span>
-            <span class="drawer-title">${escHtml(displayName(snap))}</span>
-            <button class="drawer-btn" data-drawer-act="expand" title="展开全部详情">${ICON_SVG.expand}</button>
-          </div>
-          <div style="font-size:var(--fs-drawer-sub);color:var(--fg-secondary)">${escHtml(snap.statusMessage || "同步中…")}</div>
-        </div>`;
-      }
-    } else {
-      const modeChanged = state.lastDrawerMode !== "center";
-      state.lastDrawerMode = "center";
-      document.documentElement.style.setProperty("--drawer-accent-rgb", "40, 232, 181");
-      const hasLongCode = rings.some((r) => compactRingCode(r, rings).length > 3);
-      const codeW = Math.round((hasLongCode ? 42 : 30) * Math.min(1.18, uiS));
-      drawerEl.innerHTML = `<div class="${modeChanged ? "drawer-mode-pop" : ""}">
-        <div class="drawer-header" style="margin-bottom:3px">
-          <span class="drawer-title" style="font-size:var(--fs-drawer-sub);color:var(--fg-secondary)">全部概览</span>
-          <button class="drawer-btn" data-drawer-act="refresh" title="刷新全部">${ICON_SVG.refreshSm}</button>
-          <button class="drawer-btn" data-drawer-act="expand" title="展开详情卡片">${ICON_SVG.expand}</button>
-        </div>
-        ${rings.map((snap) => {
-          const pal = resolvedPalette(snap);
-          const code = compactRingCode(snap, rings);
-          const fhP = snap.status === "ready" ? Math.round(snap.fiveHour?.remainingPercent ?? snap.weekly?.remainingPercent ?? 0) : 0;
-          const wkP = snap.status === "ready" && snap.fiveHour && snap.weekly ? Math.round(snap.weekly.remainingPercent) : null;
-          const p5 = snap.status === "ready" ? fhP + "%" : "--";
-          const pw = snap.status === "ready" && snap.weekly ? `周${Math.round(snap.weekly.remainingPercent)}%` : "";
-          return `<div class="drawer-overview-row">
-            <span class="drawer-dot" style="width:5px;height:5px;background:${pal.c1}"></span>
-            <span style="width:${codeW}px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escHtml(code)}</span>
-            ${snap.status === "ready" ? `<span class="drawer-mini-track">${wkP !== null && wkP > 0 ? `<span class="drawer-mini-wk" style="width:${Math.max(2, wkP)}%;background:${pal.wk}"></span>` : ""}${fhP > 0 ? `<span class="drawer-mini-fh" style="width:${Math.max(2, fhP)}%;background:${pal.c1}"></span>` : ""}</span>` : `<span style="flex:1"></span>`}
-            <span style="font-weight:700;min-width:${Math.round(32 * Math.min(1.18, uiS))}px;text-align:right">${p5}</span>
-            <span style="width:${Math.round(42 * Math.min(1.18, uiS))}px;text-align:right;font-size:var(--fs-drawer-row);color:var(--fg-secondary)">${pw}</span>
-          </div>`;
-        }).join("")}
-      </div>`;
-    }
-
-    drawerEl.querySelectorAll("[data-drawer-act]").forEach((btn) => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        if (btn.dataset.drawerAct === "expand") toggleExpand();
-        else if (btn.dataset.drawerAct === "refresh") invoke?.("refresh_all", { force: true });
-      });
+    const offset = `${diameter - dm.tuck + (right ? gap.right : gap.left)}px`;
+    Object.assign(drawerEl.style, {
+      width: `${dm.totalW}px`, height: `${dm.h}px`, top: `${dm.top}px`,
+      right: right ? offset : "auto", left: right ? "auto" : offset,
+      paddingRight: right ? `${dm.tuck + 8}px` : "14px",
+      paddingLeft: right ? "14px" : `${dm.tuck + 8}px`,
     });
-
+    // Retain the action nodes through radial transitions and streaming data.
+    if (!drawerEl.firstElementChild) {
+      drawerEl.innerHTML = `<div class="drawer-header">
+        <div class="drawer-title"></div>
+        <button class="drawer-btn" data-drawer-act="refresh" title="刷新全部" aria-label="刷新全部">${ICON_SVG.refresh}</button>
+        <button class="drawer-btn" data-drawer-act="expand" title="展开详情" aria-label="展开详情">${ICON_SVG.expand}</button>
+      </div><div class="drawer-content"></div>`;
+    }
+    const selected = state.activeDrawer.type === "ring" && rings.find(r => r.id === state.activeDrawer.id);
+    const title = drawerEl.querySelector(".drawer-title");
+    const content = drawerEl.querySelector(".drawer-content");
+    const header = selected
+      ? `<span class="drawer-dot" style="${paletteVars(selected)}"></span><span>${escHtml(displayName(selected))}</span>${selected.isStale ? '<small>缓存</small>' : ""}`
+      : "额度总览";
+    const rows = selected ? drawerDetail(selected) : rings.map(r => drawerOverviewRow(r, rings)).join("");
+    const key = header + rows;
+    if (key !== state.drawerKey) {
+      state.drawerKey = key;
+      title.innerHTML = header;
+      title.title = selected ? displayName(selected) : "圆环中的账号";
+      content.innerHTML = rows;
+    }
+    content.style.cssText = selected ? paletteVars(selected) : "";
+    updateTimes(content);
+    syncRefreshUI();
     syncHitRegions();
+  }
+
+  drawerEl.addEventListener("click", e => {
+    const action = e.target.closest("button")?.dataset.drawerAct;
+    if (action === "expand") toggleExpand();
+    if (action === "refresh") refreshAll();
+  });
+
+  function syncRefreshUI() {
+    for (const btn of document.querySelectorAll('#btn-refresh, [data-drawer-act="refresh"]')) {
+      btn.classList.toggle("refreshing", state.refreshing);
+      btn.setAttribute("aria-busy", String(state.refreshing));
+      btn.setAttribute("aria-disabled", String(state.refreshing));
+      btn.title = state.refreshing ? "正在同步…" : "刷新全部";
+    }
+    if (state.mode === "expanded") updateFooter();
+  }
+
+  async function refreshAll() {
+    if (!invoke || state.refreshing) return;
+    state.refreshing = true;
+    syncRefreshUI();
+    try {
+      await invoke("refresh_all", { force: true });
+    } catch (_) {
+      if (state.mode === "expanded") showSlotHint("刷新失败，请重试");
+      else drawerEl.querySelector(".drawer-title").textContent = "刷新失败，请重试";
+      state.drawerKey = "";
+    } finally {
+      state.refreshing = false;
+      syncRefreshUI();
+    }
   }
 
   function renderMiniDualRingSvg(snap, pal, badgeNum) {
     const uiS = Math.min(1.16, effectiveUIScale());
-    const size = Math.round((38 * uiS) / 2) * 2;
-    const lw = 4.0;
+    const size = Math.round((28 * uiS) / 2) * 2;
+    const lw = 2.6;
     const r = (size - lw) / 2;
     const cx = size / 2;
     const cy = size / 2;
@@ -1262,8 +1249,8 @@
     const fhFrac = isReady ? Math.max(0, Math.min(1, ((snap.fiveHour?.remainingPercent ?? snap.weekly?.remainingPercent ?? 0) / 100))) : 0;
     const hasSepWk = isReady && snap.fiveHour && snap.weekly;
     const wkFrac = hasSepWk ? Math.max(0, Math.min(1, snap.weekly.remainingPercent / 100)) : 0;
-    const showWk = hasSepWk && wkFrac > 0.01;
-    const showFh = fhFrac > 0.01;
+    const showWk = hasSepWk && wkFrac > 0.005;
+    const showFh = fhFrac > 0.005;
     const pip = hasSepWk && wkFrac > 0.03 && wkFrac <= fhFrac;
     let pipSvg = "";
     if (pip) {
@@ -1279,171 +1266,199 @@
           ${showFh ? `<circle cx="${cx}" cy="${cy}" r="${r.toFixed(2)}" fill="none" stroke="${pal.c1}" stroke-width="${lw}" stroke-linecap="round" stroke-dasharray="${(circ * fhFrac).toFixed(2)} ${circ.toFixed(2)}" transform="rotate(-90 ${cx} ${cy})"/>` : ""}
           ${pipSvg}
         </svg>
-        <span class="mini-ring-glyph" style="font-size:${Math.round(size * 0.35)}px;color:${pal.c1}">${escHtml(snap.glyph || "✦")}</span>
+        <span class="mini-ring-glyph">${marks[snap.kind] || escHtml(snap.glyph || "✦")}</span>
         ${badgeNum ? `<span class="mini-ring-badge" style="border:1px solid ${pal.c1}cc">${badgeNum}</span>` : ""}
       </div>`;
   }
 
-  function renderCardRowHtml(snap, allCards, ringIndex, slotsFull, idxInGroup, groupLen, pinnedGroup) {
-    const pal = resolvedPalette(snap);
-    const fl = alertFlags(snap);
-    const low = fl.fh || fl.wk;
-    const isPinned = ringIndex !== null;
-    const isMonitoredAlert = isPinned && low;
-    const fh = snap.fiveHour;
-    const wk = snap.weekly;
-    const ord = sameKindOrdinal(snap, allCards);
-    const hintEmail = displayAccountHint(snap);
-    const subParts = [hintEmail, snap.extraNote].filter(Boolean).join(" · ");
-
-    let bodyHtml = "";
-    if (snap.status === "ready") {
-      bodyHtml = `
-        ${fh ? `<div class="bar-row"><span class="bar-label">${escHtml(fh.label)}</span><div class="bar-track"><div class="bar-fill" style="width:${Math.round(fh.remainingPercent) > 0 ? Math.max(2, Math.round(fh.remainingPercent)) : 0}%;background:linear-gradient(90deg,${pal.c1},${pal.c2})"></div></div><span class="bar-pct">${Math.round(fh.remainingPercent)}%</span><span class="bar-reset">${escHtml(formatReset(fh.resetIso))}</span></div>` : ""}
-        ${wk ? `<div class="bar-row"><span class="bar-label">${escHtml(wk.label)}</span><div class="bar-track"><div class="bar-fill" style="width:${Math.round(wk.remainingPercent) > 0 ? Math.max(2, Math.round(wk.remainingPercent)) : 0}%;background:${pal.wk};opacity:.52"></div></div><span class="bar-pct" style="opacity:.88">${Math.round(wk.remainingPercent)}%</span><span class="bar-reset">${escHtml(formatReset(wk.resetIso))}</span></div>` : ""}
-        ${subParts ? `<div class="card-note ${snap.isStale ? "stale" : ""}">${escHtml(subParts)}</div>` : ""}`;
-    } else if (snap.status === "notConfigured") {
-      bodyHtml = `<div class="card-note-row">
-        <div class="card-note">${escHtml(snap.statusMessage || "未配置")}</div>
-        <button class="cfg-link" data-open-cfg="1" style="color:${pal.c1}">配置</button>
-      </div>`;
-    } else {
-      bodyHtml = `<div class="card-note" style="color:${snap.status === "error" ? "var(--alert-text)" : "var(--fg-secondary)"}">${escHtml(snap.statusMessage || "同步中…")}</div>`;
-    }
-
-    return `
-      <div class="card-row ${isPinned ? "" : "unpinned"} ${isMonitoredAlert ? "low-alert" : ""}">
-        ${renderMiniDualRingSvg(snap, pal, ord)}
-        <div class="card-info">
-          <div class="card-top">
-            <span class="card-name">${escHtml(displayName(snap))}</span>
-            ${snap.planName ? `<span class="badge" style="color:${pal.c1};background:${pal.c1}26">${escHtml(snap.planName)}</span>` : ""}
-            ${isMonitoredAlert ? `<span class="badge badge-alert">低额度</span>` : (!isPinned && low ? `<span class="badge badge-muted">低余量</span>` : "")}
-            ${state.isSortingExpanded ? `
-              <span class="sort-btns">
-                <button class="sort-btn" data-move-id="${escHtml(snap.id)}" data-move-dir="-1" data-move-pin="${pinnedGroup ? 1 : 0}" ${idxInGroup === 0 ? "disabled" : ""}>${ICON_SVG.up}</button>
-                <button class="sort-btn" data-move-id="${escHtml(snap.id)}" data-move-dir="1" data-move-pin="${pinnedGroup ? 1 : 0}" ${idxInGroup === groupLen - 1 ? "disabled" : ""}>${ICON_SVG.down}</button>
-              </span>` : ""}
-            <button class="pin-pill ${!isPinned && slotsFull ? "locked" : ""}" data-pin-id="${escHtml(snap.id)}" style="${isPinned ? `color:${pal.c1};background:${pal.c1}26;border-color:${pal.c1}66` : ""}" title="${isPinned ? "点击取消此环展示（其余圆环自动收缩）" : (slotsFull ? "圆环已满，请先取消上方一个环再补充" : "点击添加到同心圆并开启预警")}">
-              ${isPinned ? `${ICON_SVG.ringPin}<span>${ringIndex + 1}</span>` : `${ICON_SVG.ringUnpin}<span>上环</span>`}
-            </button>
-          </div>
-          ${bodyHtml}
+  function renderCardRowHtml(snap, cards, ringIndex, slotsFull, idx, length) {
+    const pinned = ringIndex !== null;
+    const name = displayName(snap);
+    const id = escHtml(snap.id);
+    const label = escHtml(name);
+    const flags = alertFlags(snap);
+    const alert = flags.fh || flags.wk;
+    const ready = snap.status === "ready";
+    const error = snap.status === "error";
+    const isLoggedOut = snap.status === "notConfigured";
+    const pinLabel = pinned ? "取消圆环展示" : slotsFull ? "圆环已满，请先移除一个账号" : "添加到圆环";
+    const info = displayAccountHint(snap);
+    const note = snap.extraNote || "";
+    const caption = snap.isStale ? (note || info) : [info, note].filter(Boolean).join(" · ");
+    const plan = snap.planName;
+    const showPlan = plan && !state.isSortingExpanded && !alert && !snap.isStale;
+    const status = snap.isStale ? "缓存" : alert ? "低额度" : "";
+    const ordinal = sameKindOrdinal(snap, cards);
+    const action = (dir, disabled) => `<button class="sort-btn" data-move-id="${id}" data-move-dir="${dir}" data-move-pin="${pinned ? 1 : 0}"
+      aria-label="${dir < 0 ? "上移" : "下移"} ${label}" ${disabled ? "disabled" : ""}>${dir < 0 ? ICON_SVG.up : ICON_SVG.down}</button>`;
+    const msg = escHtml(snap.statusMessage || shortStatusLabel(snap.status));
+    return `<article class="card-row${pinned ? "" : " unpinned"}" data-account="${id}" style="${paletteVars(snap)}">
+      <div class="card-top">
+        ${renderMiniDualRingSvg(snap, resolvedPalette(snap), ordinal)}
+        <span class="card-name" title="${label}${plan ? " · " + escHtml(plan) : ""}">${label}</span>
+        ${showPlan ? `<span class="badge" title="${escHtml(plan)}">${escHtml(plan)}</span>` : ""}
+        ${status ? `<span class="status-label ${snap.isStale ? "stale" : "low"}" title="${escHtml(note || status)}">${status}</span>` : ""}
+        <span class="spacer"></span>
+        ${state.isSortingExpanded ? `<span class="sort-btns">${action(-1, idx === 0)}${action(1, idx === length - 1)}</span>` : ""}
+        <button class="pin-pill ${!pinned && slotsFull ? "locked" : ""}" data-pin-id="${id}" title="${pinLabel}" aria-pressed="${pinned}" aria-label="${pinLabel} · ${label}">
+          ${pinned ? `${ICON_SVG.ringPin} ${ringIndex + 1}` : `${ICON_SVG.ringUnpin} 上环`}
+        </button>
+      </div>
+      ${ready ? `<div class="card-meters">
+        ${snap.fiveHour ? quotaRow(snap.fiveHour, false, flags.fh, false) : ""}
+        ${snap.weekly ? quotaRow(snap.weekly, true, flags.wk, false) : ""}
         </div>
-      </div>`;
+        ${caption ? `<div class="card-note${snap.isStale ? " stale" : ""}" title="${escHtml([info, note].filter(Boolean).join(" · "))}">${escHtml(caption)}</div>` : ""}`
+        : `<div class="card-note-row">
+          <span class="card-note ${error ? "low" : ""}" title="${msg}">${msg}</span>
+          ${isLoggedOut || error ? '<button class="cfg-link" data-open-cfg>配置</button>' : ""}
+        </div>`}
+    </article>`;
+  }
+
+  function updateFooter() {
+    const status = expandedEl.querySelector(".sync-status");
+    if (!status) return;
+    const cards = activeCards();
+    const errors = cards.filter(c => c.status === "error" || c.isStale).length;
+    const pending = state.refreshing || cards.some(c => c.status === "loading");
+    const message = state.slotHint || (pending ? "正在同步…" : errors ? `${errors} 个账号未同步`
+      : !cards.length ? "尚未启用账号" : cards.every(c => c.status === "notConfigured") ? "请先登录" : formatUpdatedAgo(cards));
+    const warn = !!state.slotHint || (!!errors && !pending);
+    status.classList.toggle("stale", warn);
+    status.title = message;
+    const key = String(warn) + pending + message;
+    if (status.dataset.key !== key) {
+      status.dataset.key = key;
+      status.innerHTML = `${warn ? ICON_SVG.warning : pending ? ICON_SVG.refresh : ICON_SVG.clock}<span>${escHtml(message)}</span>`;
+    }
   }
 
   function renderExpanded() {
-    const prevScrollEl = expandedEl.querySelector(".exp-cards");
-    const savedScrollTop = prevScrollEl ? prevScrollEl.scrollTop : 0;
-
-    const cards = activeCards();
-    const pinned = visibleRings();
-    const pinnedIds = new Set(pinned.map((r) => r.id));
-    const unpinned = cards.filter((c) => !pinnedIds.has(c.id));
-    const slotsFull = pinned.length >= ringCap();
-    const hasSplit = unpinned.length > 0;
-    const s = state.settings || {};
-
-    expandedEl.style.width = `${expandedCardWidth()}px`;
-    expandedEl.innerHTML = `
-      <div class="exp-header">
-        <div class="exp-title-area" id="exp-collapse-hit">
-          <div class="exp-logo">
-            <svg width="20" height="20" viewBox="0 0 20 20">
-              <defs><linearGradient id="logo-g" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#28e8b5"/><stop offset="100%" stop-color="#ff994d"/></linearGradient></defs>
-              <circle cx="10" cy="10" r="8" fill="none" stroke="url(#logo-g)" stroke-width="2.1"/>
-              <circle cx="10" cy="10" r="4.3" fill="none" stroke="#ad8fff" stroke-width="1.7"/>
-            </svg>
-          </div>
-          <div style="min-width:0">
-            <div class="exp-title">LumaQuota</div>
-            <div class="exp-subtitle">实色 = 5h · 半透明 = 周额度</div>
-          </div>
+    if (!expandedEl.firstElementChild) {
+      expandedEl.innerHTML = `<header class="exp-header">
+        <div class="exp-title-area" id="exp-collapse-hit" title="拖动面板 · 单击收起">
+          <svg class="exp-logo" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke-linecap="round">
+            <defs><linearGradient id="logo-g" x2="1" y2="1"><stop stop-color="#36dbbd"/><stop offset="1" stop-color="#5992ff"/></linearGradient></defs>
+            <path d="M12 2a10 10 0 1 0 10 10" stroke="url(#logo-g)" stroke-width="2.8"/>
+            <path d="M17.1 12a5.1 5.1 0 1 1-5.1-5.1" stroke="currentColor" stroke-width="2.6"/>
+            <circle cx="19.1" cy="4.9" r="2" fill="currentColor"/>
+          </svg>
+          <span class="exp-title">LumaQuota</span>
         </div>
         <div class="exp-actions">
-          ${cards.length >= 2 ? `<button class="icon-btn ${state.isSortingExpanded ? "active" : ""}" id="btn-sort" title="${state.isSortingExpanded ? "完成排序" : "调整圆环与账号顺序"}">${ICON_SVG.sort}</button>` : ""}
-          <button class="icon-btn" id="btn-refresh" title="刷新全部">${ICON_SVG.refresh}</button>
-          <button class="icon-btn" id="btn-settings" title="偏好设置">${ICON_SVG.settings}</button>
-          <button class="icon-btn" id="btn-collapse" title="收起为同心圆 (Esc)">${ICON_SVG.orb}</button>
+          <button class="icon-btn" id="btn-refresh" title="刷新全部" aria-label="刷新全部">${ICON_SVG.refresh}</button>
+          <button class="icon-btn" id="btn-settings" title="偏好设置" aria-label="偏好设置">${ICON_SVG.settings}</button>
+          <button class="icon-btn" id="btn-collapse" title="收起为悬浮球 (Esc)" aria-label="收起为悬浮球">${ICON_SVG.orb}</button>
         </div>
-      </div>
-      <div class="exp-cards">
-        <div class="exp-cards-inner">
-        ${cards.length === 0 ? `<div style="padding:18px;text-align:center;font-size:var(--fs-meta);color:var(--fg-secondary)">尚未启用任何订阅平台，<button class="cfg-link" data-open-cfg="1" style="color:#28e8b5">打开偏好设置启用</button></div>` : `
-          ${hasSplit && pinned.length > 0 ? `<div class="section-divider">圆环展示中 ${pinned.length}/${ringCap()} · 预警监控</div>` : ""}
-          ${pinned.map((snap, i) => renderCardRowHtml(snap, cards, i, slotsFull, i, pinned.length, true)).join("")}
-          ${hasSplit ? `<div class="section-divider">更多账号 · 不触发预警</div>` : ""}
-          ${unpinned.map((snap, i) => renderCardRowHtml(snap, cards, null, slotsFull, i, unpinned.length, false)).join("")}
-        `}
-        </div>
-      </div>
-      <div class="exp-footer ${state.slotHint ? "hint" : ""}">
-        ${state.slotHint
-          ? `<span>⚠ ${escHtml(state.slotHint)}</span>`
-          : `<span>${s.edgeAutoHideEnabled && s.dockedEdge !== "none" ? "已贴边 · 收起自动隐身" : "拖到屏幕左/右边缘可自动隐身"}</span><span>${escHtml(formatUpdatedAgo(cards))}</span>`}
-      </div>
-    `;
+      </header>
+      <div class="exp-cards"><div class="exp-cards-inner"></div></div>
+      <footer class="exp-footer">
+        <span class="sync-status" role="status"></span>
+        <button id="btn-sort" class="sort-toggle"></button>
+      </footer>`;
+    }
+    const cards = activeCards();
+    const pinned = visibleRings();
+    const pinnedIds = new Set(pinned.map(r => r.id));
+    const others = cards.filter(c => !pinnedIds.has(c.id));
+    const full = pinned.length >= ringCap();
+    if (cards.length < 2) state.isSortingExpanded = false;
+    const scroll = expandedEl.querySelector(".exp-cards");
+    const inner = scroll.firstElementChild;
+    const sort = document.getElementById("btn-sort");
+    sort.hidden = cards.length < 2 || !!state.slotHint;
+    const sorting = state.isSortingExpanded;
+    sort.setAttribute("aria-pressed", String(sorting));
+    sort.innerHTML = sorting ? `${ICON_SVG.check} 完成排序` : `${ICON_SVG.sort} 调整顺序`;
+    expandedEl.style.width = `${expandedCardWidth() - 2}px`;
+    expandedEl.classList.toggle("dense", cards.length >= 4);
+    const heading = text => `<div class="section-divider">${text}</div>`;
+    const rows = cards.length ? [
+      others.length && pinned.length ? heading(`圆环展示 · ${pinned.length}/${ringCap()}`) : "",
+      ...pinned.map((c, i) => renderCardRowHtml(c, cards, i, full, i, pinned.length)),
+      others.length ? heading("未上环 · 不触发提醒") : "",
+      ...others.map((c, i) => renderCardRowHtml(c, cards, null, full, i, others.length)),
+    ] : [`<div class="empty-card"><strong>还没有启用的账号</strong><button class="cfg-link" data-open-cfg>前往偏好设置</button></div>`];
 
-    // Measure exact unstretched intrinsic height of header + inner cards + footer (zero extra blank gap!)
-    const headerH = expandedEl.querySelector(".exp-header")?.offsetHeight || 52;
-    const footerH = expandedEl.querySelector(".exp-footer")?.offsetHeight || 34;
-    const cardsEl = expandedEl.querySelector(".exp-cards");
-    const cardsInnerEl = expandedEl.querySelector(".exp-cards-inner");
-    const cardsNaturalH = cardsInnerEl ? (cardsInnerEl.offsetHeight + 22) : 100;
-    const maxH = maxExpandedCardHeight();
-    const nextH = Math.max(128, Math.min(maxH, Math.ceil(headerH + cardsNaturalH + footerH + 2)));
-    const heightChanged = Math.abs(nextH - state.measuredExpandedH) > 1;
+    // Reconcile by account so unrelated platform updates leave the other rows,
+    // keyboard focus, hover timers and the scroll container intact.
+    const old = new Map([...inner.children].map(el => [el._markup, el]));
+    const keep = new Set();
+    const focus = document.activeElement;
+    const focusedRow = focus?.closest("[data-account]");
+    const focusIndex = focusedRow ? [...focusedRow.querySelectorAll("button")].indexOf(focus) : -1;
+    const scrollTop = scroll.scrollTop;
+    let next = inner.firstElementChild;
+    for (const html of rows.filter(Boolean)) {
+      let row = old.get(html);
+      if (!row) {
+        const template = document.createElement("template");
+        template.innerHTML = html;
+        row = template.content.firstElementChild;
+        row._markup = html;
+      }
+      keep.add(row);
+      if (row !== next) inner.insertBefore(row, next);
+      next = row.nextElementSibling;
+    }
+    for (const row of [...inner.children]) {
+      if (!keep.has(row)) row.remove();
+    }
+    syncRefreshUI();
+    updateTimes(inner);
+
+    const headerH = expandedEl.querySelector(".exp-header").offsetHeight;
+    const footerH = expandedEl.querySelector(".exp-footer").offsetHeight;
+    const nextH = Math.min(maxExpandedCardHeight(), Math.ceil(headerH + inner.getBoundingClientRect().height + footerH + 2));
+    const resized = state.measuredExpandedH !== nextH;
     state.measuredExpandedH = nextH;
-
     if (state.mode === "expanded") {
       shellEl.style.height = `${nextH}px`;
-      if (heightChanged) {
-        syncWindowBounds();
-      } else {
-        syncHitRegions();
-      }
+      if (resized) syncWindowBounds();
+      else syncHitRegions();
     }
-
-    if (cardsEl && savedScrollTop > 0) {
-      cardsEl.scrollTop = savedScrollTop;
+    scroll.scrollTop = scrollTop;
+    if (focusedRow && focusIndex >= 0 && document.activeElement !== focus) {
+      const row = [...keep].find(el => el.dataset.account === focusedRow.dataset.account);
+      const buttons = row?.querySelectorAll("button");
+      const target = buttons?.[focusIndex];
+      (target?.disabled ? row?.querySelector("button:enabled") : target)?.focus({ preventScroll: true });
     }
-
-    document.getElementById("exp-collapse-hit")?.addEventListener("click", () => toggleExpand());
-    document.getElementById("btn-sort")?.addEventListener("click", (e) => {
-      e.stopPropagation();
-      state.isSortingExpanded = !state.isSortingExpanded;
-      renderExpanded();
-    });
-    document.getElementById("btn-collapse")?.addEventListener("click", (e) => { e.stopPropagation(); toggleExpand(); });
-    document.getElementById("btn-refresh")?.addEventListener("click", (e) => { e.stopPropagation(); invoke?.("refresh_all", { force: true }); });
-    document.getElementById("btn-settings")?.addEventListener("click", (e) => { e.stopPropagation(); invoke?.("open_settings_window"); });
-    expandedEl.querySelectorAll("[data-open-cfg]").forEach((btn) => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        invoke?.("open_settings_window");
-      });
-    });
-    expandedEl.querySelectorAll("[data-pin-id]").forEach((btn) => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        toggleRingPin(btn.dataset.pinId);
-      });
-    });
-    expandedEl.querySelectorAll("[data-move-id]").forEach((btn) => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        moveInDisplayGroup(btn.dataset.moveId, Number(btn.dataset.moveDir), btn.dataset.movePin === "1");
-      });
-    });
   }
+
+  expandedEl.addEventListener("click", async e => {
+    const btn = e.target.closest("button");
+    if (!btn) return;
+    try {
+      if (btn.id === "btn-sort") {
+        state.isSortingExpanded = !state.isSortingExpanded;
+        renderExpanded();
+      } else if (btn.id === "btn-refresh") {
+        await refreshAll();
+      } else if (btn.id === "btn-collapse") {
+        toggleExpand();
+      } else if (btn.id === "btn-settings" || btn.hasAttribute("data-open-cfg")) {
+        await invoke("open_settings_window");
+      } else if (btn.hasAttribute("data-reset")) {
+        state.showResetTime = !state.showResetTime;
+        expandedEl.classList.toggle("absolute-time", state.showResetTime);
+        updateTimes(expandedEl);
+      } else if (btn.dataset.pinId) {
+        await toggleRingPin(btn.dataset.pinId);
+      } else if (btn.dataset.moveId) {
+        await moveInDisplayGroup(btn.dataset.moveId, Number(btn.dataset.moveDir), btn.dataset.movePin === "1");
+      }
+    } catch (_) {
+      showSlotHint(btn.id === "btn-settings" || btn.hasAttribute("data-open-cfg") ? "无法打开设置" : "未能保存更改，请重试");
+    }
+  });
 
   function render() {
     if (!state.settings) return;
     const rings = visibleRings();
     const d = orbDiameter(rings.length);
     const sH = sliverHeight(rings.length);
-    const uiS = effectiveUIScale();
     const s = state.settings;
 
     const theme = effectiveGlassTheme();
@@ -1465,6 +1480,12 @@
     drawerEl.classList.toggle("slide-left", dockRight);
     drawerEl.classList.toggle("slide-right", !dockRight);
 
+    const expanded = state.mode === "expanded";
+    shellEl.tabIndex = expanded ? -1 : 0;
+    shellEl.setAttribute("role", expanded ? "group" : "button");
+    shellEl.setAttribute("aria-label", expanded ? "额度详情" : "展开 LumaQuota 额度详情");
+    shellEl.setAttribute("aria-expanded", String(expanded));
+    expandedEl.inert = !expanded;
     if (state.mode === "expanded") {
       renderExpanded();
     }
@@ -1487,7 +1508,7 @@
 
     sliverEl.className = `layer sliver-layer ${state.mode === "sliver" ? "" : "inactive"}`;
     orbEl.className = `layer orb-layer ${state.mode === "orb" ? "" : (state.mode === "expanded" ? "expanding" : "tucking")}`;
-    expandedEl.className = `layer expanded-layer ${state.mode === "expanded" ? "" : "inactive"}`;
+    expandedEl.classList.toggle("inactive", state.mode !== "expanded");
 
     renderSliver(rings);
     renderOrb(rings, d);
@@ -1497,6 +1518,8 @@
 
   async function setMode(nextMode) {
     if (state.mode === nextMode) return;
+    cancelHover();
+    clearTimeout(state.ackTimer);
     state.mode = nextMode;
     if (nextMode !== "orb") {
       state.activeDrawer = null;
@@ -1526,15 +1549,21 @@
 
   let downPt = null;
   shellEl.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0 || e.target.closest("button")) return;
-    downPt = { x: e.clientX, y: e.clientY };
+    if (e.button !== 0 || e.target.closest("button") || e.target.classList.contains("exp-cards")) return;
+    downPt = {
+      x: e.clientX, y: e.clientY, id: e.pointerId,
+      toggle: state.mode !== "expanded" || !!e.target.closest("#exp-collapse-hit"),
+    };
+    shellEl.setPointerCapture(e.pointerId);
   });
 
   window.addEventListener("pointermove", async (e) => {
-    if (!downPt || state.dragging) return;
+    if (!downPt || state.dragging || downPt.id !== e.pointerId) return;
+    if (!(e.buttons & 1)) { downPt = null; return; }
     if (Math.hypot(e.clientX - downPt.x, e.clientY - downPt.y) >= 4) {
       downPt = null;
       state.dragging = true;
+      cancelHover();
       state.activeDrawer = null;
       clearTimeout(state.peekTimer);
       clearTimeout(state.retractTimer);
@@ -1556,12 +1585,16 @@
     }
   });
 
-  window.addEventListener("pointerup", () => {
-    if (downPt && !state.dragging && state.mode !== "expanded") {
-      toggleExpand();
-    }
+  window.addEventListener("pointerup", e => {
+    if (!downPt || e.pointerId !== downPt.id) return;
+    const click = downPt.toggle && !state.dragging && Math.hypot(e.clientX - downPt.x, e.clientY - downPt.y) < 4;
     downPt = null;
+    if (click) toggleExpand();
   });
+
+  for (const type of ["blur", "pointercancel", "lostpointercapture"]) {
+    window.addEventListener(type, () => { downPt = null; });
+  }
 
   async function handleNativeDragEnded(payload) {
     state.dragging = false;
@@ -1636,10 +1669,31 @@
     state.isHoverOrb = false;
     clearTimeout(state.peekTimer);
     clearTimeout(state.ackTimer);
-    state.hoverTarget = null;
+    cancelHover();
     scheduleDrawerClose();
     scheduleEdgeRetract();
   });
+
+  function cancelHover() {
+    clearTimeout(state.hoverTimer);
+    state.pendingHover = null;
+    state.lastMouseEvent = null;
+  }
+
+  function selectTarget(target) {
+    if (state.mode !== "orb" || state.dragging || state.isContextMenuOpen) return;
+    clearTimeout(state.drawerTimer);
+    state.activeDrawer = target;
+    const rings = visibleRings();
+    const d = orbDiameter(rings.length);
+    renderOrb(rings, d);
+    renderDrawer(rings, d);
+    clearTimeout(state.ackTimer);
+    state.ackTimer = setTimeout(() => {
+      if (target.type === "ring") acknowledgeProvider(target.id);
+      else acknowledgeAll();
+    }, 240);
+  }
 
   // Coalesce high-frequency 120Hz+/1000Hz mousemove events cleanly per animation frame!
   orbEl.addEventListener("mousemove", (e) => {
@@ -1676,24 +1730,30 @@
 
       const prevKey = state.activeDrawer ? `${state.activeDrawer.type}:${state.activeDrawer.id || ""}` : "";
       const nextKey = nextTarget ? `${nextTarget.type}:${nextTarget.id || ""}` : "";
-      if (nextTarget && nextKey !== prevKey) {
-        clearTimeout(state.drawerTimer);
-        state.activeDrawer = nextTarget;
-        const rings = visibleRings();
-        const d = orbDiameter(rings.length);
-        renderOrb(rings, d);
-        renderDrawer(rings, d);
-        clearTimeout(state.ackTimer);
-        state.ackTimer = setTimeout(() => {
-          if (nextTarget.type === "ring") acknowledgeProvider(nextTarget.id);
-          else acknowledgeAll();
-        }, 240);
+      if (!nextTarget || prevKey === nextKey) {
+        cancelHover();
+        return;
+      }
+      if (state.pendingHover === nextKey) return;
+      cancelHover();
+      // Briefly keep the selected account when crossing other rings on the
+      // way to the drawer. The opposite half of the dial reacts immediately.
+      const towardDrawer = (ev.clientX - rect.left - cx) * (state.settings.anchorRight ? -1 : 1) > 0;
+      if (prevKey && towardDrawer && nextTarget.type === "ring") {
+        state.pendingHover = nextKey;
+        state.hoverTimer = setTimeout(() => {
+          state.pendingHover = null;
+          selectTarget(nextTarget);
+        }, 115);
+      } else {
+        selectTarget(nextTarget);
       }
     });
   });
 
   drawerEl.addEventListener("mouseenter", () => {
     if (!state.activeDrawer) return;
+    cancelHover();
     state.isHoverDrawer = true;
     clearTimeout(state.drawerTimer);
     clearTimeout(state.retractTimer);
@@ -1736,6 +1796,7 @@
   function openNativeContextMenu(e) {
     e.preventDefault();
     if (!invoke) return;
+    cancelHover();
     state.isContextMenuOpen = true;
     clearTimeout(state.retractTimer);
     clearTimeout(state.drawerTimer);
@@ -1748,7 +1809,14 @@
   drawerEl.addEventListener("contextmenu", openNativeContextMenu);
 
   window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && state.mode === "expanded") toggleExpand();
+    if (e.key === "Escape" && state.mode === "expanded") {
+      toggleExpand();
+      shellEl.focus({ preventScroll: true });
+    } else if ((e.key === "Enter" || e.key === " ") && e.target === shellEl && state.mode !== "expanded") {
+      e.preventDefault();
+      toggleExpand();
+      document.getElementById("btn-refresh")?.focus({ preventScroll: true });
+    }
   });
   window.addEventListener("resize", () => {
     if ((window.devicePixelRatio || 1) !== state.monitor.scaleFactor) {
@@ -1794,7 +1862,37 @@
   // Boot & Event Subscriptions
   async function boot() {
     if (!invoke) return;
-    const payload = await invoke("get_state");
+
+    // Subscribe before requesting the initial snapshot. A fast local provider
+    // can finish between get_state and the first positioning round-trip.
+    let earlyPayload;
+    if (listen) {
+      await listen("lumaquota://state", async ({ payload }) => {
+        if (!state.settings) {
+          earlyPayload = payload;
+          return;
+        }
+        state.settings = payload.settings;
+        state.snapshots = payload.snapshots || {};
+        state.cachedIds = new Set(payload.cachedIds || []);
+        evaluateAlerts();
+        const rings = visibleRings();
+        const lostRing = state.activeDrawer?.type === "ring" && !rings.some(r => r.id === state.activeDrawer.id);
+        if (state.mode !== "orb" || rings.length < 2 || lostRing) {
+          cancelHover();
+          state.activeDrawer = null;
+          state.isHoverDrawer = false;
+        }
+        if (state.mode === "sliver" && (!state.settings.edgeAutoHideEnabled || state.settings.dockedEdge === "none")) {
+          state.mode = "orb";
+        }
+        render();
+        if (!state.dragging) await syncWindowBounds();
+      });
+    }
+    const initial = await invoke("get_state");
+    const payload = earlyPayload || initial;
+    earlyPayload = null;
     state.settings = payload.settings;
     state.snapshots = payload.snapshots || {};
     state.cachedIds = new Set(payload.cachedIds || []);
@@ -1805,25 +1903,6 @@
     await invoke("show_widget").catch(() => {});
 
     if (listen) {
-      await listen("lumaquota://state", async (ev) => {
-        state.settings = ev.payload.settings;
-        state.snapshots = ev.payload.snapshots || {};
-        state.cachedIds = new Set(ev.payload.cachedIds || []);
-        evaluateAlerts(false);
-        const rings = visibleRings();
-        if (state.mode !== "orb" || rings.length < 2) {
-          state.activeDrawer = null;
-          state.isHoverDrawer = false;
-        }
-        if (state.mode === "sliver" && (!state.settings.edgeAutoHideEnabled || state.settings.dockedEdge === "none")) {
-          state.mode = "orb";
-        }
-        render();
-        if (!state.dragging) {
-          await syncWindowBounds();
-        }
-      });
-
       await listen("lumaquota://test-alert", () => {
         const rings = visibleRings();
         if (rings[0]) state.previewAlertIds.add(rings[0].id);
@@ -1847,7 +1926,7 @@
         state.isHoverDrawer = false;
         clearTimeout(state.peekTimer);
         clearTimeout(state.ackTimer);
-        state.hoverTarget = null;
+        cancelHover();
         scheduleDrawerClose();
         scheduleEdgeRetract();
       });
@@ -1875,16 +1954,18 @@
       }
     });
 
-    // Keep live multi-ring clock / soonest-reset / expanded timestamp fresh every 15s
+    // A time tick must never replace a focused control or reset scroll.
     setInterval(() => {
       if (state.mode === "orb") {
-        const m = state.settings?.orbCenterDisplayMode || "lowestQuota";
-        if (m === "clock" || m === "soonestReset") {
+        if (state.activeDrawer) updateTimes(drawerEl);
+        const mode = state.settings.orbCenterDisplayMode;
+        if (mode === "clock" || mode === "soonestReset" || mode === "lowestQuota") {
           const rings = visibleRings();
           if (rings.length >= 2) renderOrb(rings, orbDiameter(rings.length));
         }
       } else if (state.mode === "expanded") {
-        renderExpanded();
+        updateTimes(expandedEl);
+        updateFooter();
       }
     }, 15000);
   }

@@ -347,7 +347,12 @@ pub fn app_data_dir() -> PathBuf {
     let base = dirs::config_dir()
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("LumaQuota")
+    // Keep trial settings, manual credentials and cached results separate.
+    base.join(if cfg!(feature = "preview") {
+        "LumaQuota-Preview"
+    } else {
+        "LumaQuota"
+    })
 }
 
 pub fn load_settings() -> LumaQuotaSettings {

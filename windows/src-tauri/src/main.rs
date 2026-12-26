@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, Theme, WebviewUrl,
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, WebviewUrl,
     WebviewWindowBuilder,
 };
 use tokio::sync::Mutex;
@@ -744,10 +744,13 @@ fn open_or_focus_settings(app: &AppHandle) {
     }
 
     let _ = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("settings.html".into()))
-        .title("LumaQuota 偏好设置")
+        .title(if cfg!(feature = "preview") {
+            "LumaQuota 试用版 · 偏好设置"
+        } else {
+            "LumaQuota 偏好设置"
+        })
         .inner_size(640.0, 580.0)
         .min_inner_size(560.0, 440.0)
-        .theme(Some(Theme::Dark))
         .resizable(true)
         .center()
         .build();
@@ -1176,7 +1179,11 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 
     TrayIconBuilder::with_id("lumaquota-tray")
         .icon(icon)
-        .tooltip("LumaQuota — 多平台 AI 额度悬浮监控")
+        .tooltip(if cfg!(feature = "preview") {
+            "LumaQuota 试用版 · 独立设置"
+        } else {
+            "LumaQuota — 多平台 AI 额度悬浮监控"
+        })
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {

@@ -6,6 +6,10 @@ authors = ["LumaQuota Contributors"]
 license = "MIT"
 edition = "2021"
 
+[features]
+# Optional side-by-side UI trial. Normal builds retain the installed profile.
+preview = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
