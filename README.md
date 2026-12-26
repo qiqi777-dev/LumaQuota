@@ -28,13 +28,13 @@
   Every ring displays **both 5-hour rolling and 7-day weekly quota on one uninterrupted luminous track**:
   - **100% solid brand gradient** = 5-hour remaining quota
   - **~34% translucent brand layer** = 7-day weekly remaining quota (with a delicate inner pearl pip when `weekly ≤ 5h`)
-- **Smart Adaptive Center & Behind-Orb Sliding Glass Drawer**  
+- **Smart Adaptive Center (5 Modes) & Zero-Ghosting Behind-Orb Sliding Drawer**  
   - **1 platform**: Shows crisp brand code + `5h` + `Weekly` directly inside the orb center.
-  - **2–4 platforms**: Shrinks the center hole into an ultra-clean glass jewel. Hover any ring radius to glide a frosted-glass drawer smoothly out from behind the orb with that account's exact breakdown and reset countdowns; hover the tiny center hole for an all-rings overview.
+  - **2–4 platforms**: Switch anytime (Settings or right-click menu) among **5 center complications**: **Lowest Quota** (live ring-hover wheel sync), **Soonest Reset Countdown**, **Minimal Desktop Clock**, **Brand Constellation Badge**, or **Minimal Dot**. Hover any ring radius to glide a compact frosted-glass drawer out from behind the orb with inline dual-layer progress bars, numeric wheel transitions, and zero text smear; hover the center hole for an all-rings overview.
 - **120Hz+ Pure-GPU Animations & Multi-Resolution Crisp Typography**  
   Every morph, ring contraction, arc spring, behind-orb drawer slide, and low-quota breathing glow runs on the GPU compositor at native display refresh rate (120Hz ProMotion / 144Hz+). Adaptive resolution & DPI scaling (`Auto` / `100%` / `112%` / `125%`) with physical-pixel snapping and elevated CJK legibility floors keeps every label razor-sharp on 1080p/1440p non-Retina monitors, Retina MacBooks, and 4K/5K displays.
 - **Edge Auto-Peek (Screen-Edge Status Sliver)**  
-  Drag within `16pt` of the left or right monitor edge to dock. The orb smoothly tucks into a `14pt` translucent status sliver whose full height is evenly divided among your active ring accounts; hover for `85ms` to spring open at 120Hz.
+  Drag within `16pt` of the left or right monitor edge to dock. The orb smoothly tucks into a `14pt` translucent status sliver whose full height is evenly divided among your active ring accounts; hover for `45ms` to spring open at 120Hz.
 - **Scoped Low-Quota Breathing Beacon Alert**  
   Configure independent thresholds for **Weekly** and **5-hour** remaining quotas (`≤ 5%`–`80%`, or off). Alerts strictly monitor **only the currently displayed ring accounts (≤4)** so unpinned backup accounts never disturb you; dismisses automatically the moment you click or hover to inspect (re-arms only after quota recovers).
 - **Zero-Config Local CLI Auth & Strict Privacy**  
@@ -112,13 +112,13 @@ cargo tauri build
   同一条发光圆环上同时呈现 **5h 短期额度** 与 **周额度**：
   - **100% 实色品牌渐变** = 5 小时短期剩余额度
   - **~34% 半透明同色底弧** = 7 天周剩余额度（当周额度被 5h 实色覆盖时，轨道内部以一颗极细腻小亮珠标记位置）
-- **智能自适应圆心 + 背后滑出毛玻璃抽屉**  
+- **智能自适应圆心（5 种模式随心切）+ 零拖影背后滑出毛玻璃抽屉**  
   - **单账号（1 环）**：圆心直接清晰显示品牌缩写（如 `AGY`）+ 5h 百分比 + `周XX%`，单击圆球直接展开/收起。
-  - **多账号（2–4 环）**：圆心收拢为极简留白宝石孔；鼠标划过任意圆环时，圆球位置不动，一张更窄的毛玻璃抽屉从圆球背后向屏幕内侧丝滑抽出，实时展示该账号别名、5h/周百分比与重置倒计时；移入圆心小孔即可速览全部上环账号概览。
+  - **多账号（2–4 环）**：支持在设置页或**右键圆球一键切换 5 种圆心模式**——**最低额度（扫环联动滚轮跳数）**、**最快倒计时**、**桌面时钟**、**品牌微光徽章**与**极简留白**；鼠标划过任意圆环时，圆球位置不动，紧凑毛玻璃抽屉从背后滑出，内置双层微进度条、数字滚轮与零拖影文字切换；移入圆心正中即可速览全部上环账号概览。
 - **全链路 120Hz+ 纯 GPU 丝滑动画 & 全分辨率清晰字体**  
   浮窗形变、圆环收缩、进度条弹簧、背后抽屉滑出与低额度红光呼吸全面运行在系统 GPU 合成层（支持 120Hz ProMotion / 144Hz+ 高刷屏）。内置多分辨率/DPI 自适应缩放（`自动适配` / `100%` / `112%` / `125%`）与物理像素对齐，兼顾 1080p/1440p 普分屏、Retina 屏与 4K/5K 大屏的清晰可读性。
 - **贴边自动隐身小耳片（Edge Auto-Peek）**  
-  将浮窗拖至屏幕左/右边缘（≤16pt）松手，自动缩进为 **`14pt` 半透明状态竖条**，按当前上环账号数等分占满全高；鼠标移入停留 `85ms` 即 120Hz 液态弹出完整圆球。
+  将浮窗拖至屏幕左/右边缘（≤16pt）松手，自动缩进为 **`14pt` 半透明状态竖条**，按当前上环账号数等分占满全高；鼠标移入停留 `45ms` 即 120Hz 弹性弹出完整圆球。
 - **精准范围低额度红光呼吸报警**  
   可分别设定 **周额度** 与 **5h 短期额度** 的报警阈值（支持关闭或 `≤ 5%–80%`）。**仅针对当前圆环展示中的 ≤4 个账号触发预警**，未上环的备用账号绝不打扰；点击查看或鼠标移入查看后自动消除，恢复前不再重复打扰。
 - **零配置自动读取本机 CLI 登录态**  
