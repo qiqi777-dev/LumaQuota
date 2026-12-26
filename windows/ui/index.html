@@ -8,29 +8,21 @@
 </head>
 <body class="widget-body">
   <div id="stage" class="stage anchor-tr">
-    <!-- Behind-orb Sliding Glass Drawer (Plan A, multi-ring hover) -->
-    <div id="drawer" class="drawer hidden" aria-hidden="true"></div>
+    <div id="widget-anchor" class="widget-anchor">
+      <!-- Behind-orb Sliding Glass Drawer (Plan A, multi-ring hover) -->
+      <div id="drawer" class="drawer hidden slide-left" aria-hidden="true"></div>
 
-    <!-- Main 3-Stage Morphing Liquid Glass Shell (Edge Sliver ⇄ Concentric Orb ⇄ Expanded Card) -->
-    <div id="shell" class="shell mode-orb">
-      <div id="sliver-layer" class="layer sliver-layer"></div>
-      <div id="orb-layer" class="layer orb-layer"></div>
-      <div id="expanded-layer" class="layer expanded-layer"></div>
+      <!-- Unified Hover Container: Optional 6px Docked-Edge Bridge + Morphing Liquid Glass Shell -->
+      <div id="shell-hover-wrap" class="shell-hover-wrap">
+        <div id="bridge-left" class="edge-bridge hidden"></div>
+        <div id="shell" class="shell mode-orb">
+          <div id="sliver-layer" class="layer sliver-layer"></div>
+          <div id="orb-layer" class="layer orb-layer"></div>
+          <div id="expanded-layer" class="layer expanded-layer"></div>
+        </div>
+        <div id="bridge-right" class="edge-bridge hidden"></div>
+      </div>
     </div>
-  </div>
-
-  <!-- Custom Dark Context Menu -->
-  <div id="ctx-menu" class="ctx-menu hidden">
-    <button data-action="toggle-expand">展开 / 收起详情</button>
-    <button data-action="refresh">立即刷新全部平台</button>
-    <button data-action="cycle-center">切换圆心显示模式</button>
-    <div class="ctx-sep"></div>
-    <button data-action="dock-right">贴靠屏幕右边缘</button>
-    <button data-action="dock-left">贴靠屏幕左边缘</button>
-    <button data-action="toggle-edge">切换贴边自动隐藏</button>
-    <div class="ctx-sep"></div>
-    <button data-action="settings">偏好设置…</button>
-    <button data-action="quit" class="danger">退出 LumaQuota</button>
   </div>
 
   <script src="app.js"></script>

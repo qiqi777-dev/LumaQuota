@@ -2,6 +2,7 @@
 
 mod models;
 mod providers;
+mod win_platform;
 
 use models::{
     load_cached_records, load_settings, normalize_dir_path, save_cached_records, save_settings,
@@ -11,21 +12,64 @@ use reqwest::Client;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, WebviewUrl,
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, Theme, WebviewUrl,
     WebviewWindowBuilder,
 };
 use tokio::sync::Mutex;
+use win_platform::MonitorWorkArea;
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum HitRegion {
+    Circle { cx: f64, cy: f64, r: f64 },
+    Rect { x: f64, y: f64, w: f64, h: f64 },
+}
 
-#[cfg(windows)]
-const CREATE_NEW_CONSOLE: u32 = 0x00000010;
+impl HitRegion {
+    fn contains(&self, px: f64, py: f64) -> bool {
+        match *self {
+            HitRegion::Circle { cx, cy, r } => {
+                let dx = px - cx;
+                let dy = py - cy;
+                (dx * dx + dy * dy) <= r * r
+            }
+            HitRegion::Rect { x, y, w, h } => {
+                px >= x && px <= (x + w) && py >= y && py <= (y + h)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DragSession {
+    start_cursor: (i32, i32),
+    start_win: (i32, i32),
+    last_win: (i32, i32),
+}
+
+#[derive(serde::Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct CursorPointPayload {
+    x: f64,
+    y: f64,
+}
+
+#[derive(serde::Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct DragEndedPayload {
+    win_x: f64,
+    win_y: f64,
+    win_w: f64,
+    win_h: f64,
+    scale_factor: f64,
+    monitor: MonitorWorkArea,
+}
 
 struct AppState {
     client: Client,
@@ -36,6 +80,9 @@ struct AppState {
     backoff_until: Mutex<HashMap<String, Instant>>,
     in_flight: Mutex<HashSet<String>>,
     generation: Mutex<HashMap<String, u64>>,
+    hit_regions: StdMutex<Vec<HitRegion>>,
+    drag_session: StdMutex<Option<DragSession>>,
+    context_menu_open: AtomicBool,
 }
 
 #[derive(serde::Serialize, Clone)]
@@ -324,15 +371,11 @@ async fn open_terminal_login(kind: String, config_dir: String) -> Result<String,
 
     #[cfg(windows)]
     {
-        let mut cmd = std::process::Command::new("powershell.exe");
-        cmd.args(["-NoExit", "-Command", literal_cmd])
-            .creation_flags(CREATE_NEW_CONSOLE);
-        if let Some(key) = env_key {
-            if !norm_dir.is_empty() {
-                cmd.env(key, &norm_dir);
-            }
-        }
-        cmd.spawn().map_err(|e| format!("启动终端失败: {}", e))?;
+        let extra = match (env_key, norm_dir.is_empty()) {
+            (Some(k), false) => Some((k, norm_dir.as_str())),
+            _ => None,
+        };
+        win_platform::spawn_interactive_powershell(literal_cmd, extra)?;
     }
 
     let summary = match (env_key, norm_dir.is_empty()) {
@@ -349,25 +392,321 @@ async fn set_widget_bounds(
     y: f64,
     width: f64,
     height: f64,
+    scale_hint: Option<f64>,
 ) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("widget") {
         let target_w = width.max(16.0);
         let target_h = height.max(48.0);
-        let scale = win.scale_factor().unwrap_or(1.0);
-        let cur_x = win
-            .outer_position()
-            .map(|p| p.x as f64 / scale)
-            .unwrap_or(x);
-        // Move before growing when sliding left, shrink before moving when sliding right (minimizes right-anchor jitter!)
-        if x < cur_x {
-            let _ = win.set_position(LogicalPosition::new(x, y));
-            let _ = win.set_size(LogicalSize::new(target_w, target_h));
-        } else {
-            let _ = win.set_size(LogicalSize::new(target_w, target_h));
-            let _ = win.set_position(LogicalPosition::new(x, y));
+        let scale = scale_hint
+            .filter(|s| s.is_finite() && *s > 0.5)
+            .unwrap_or_else(|| win.scale_factor().unwrap_or(1.0));
+
+        #[cfg(windows)]
+        {
+            if let Ok(hwnd) = win.hwnd() {
+                let px = (x * scale).round() as i32;
+                let py = (y * scale).round() as i32;
+                let pw = (target_w * scale).round() as i32;
+                let ph = (target_h * scale).round() as i32;
+                win_platform::set_window_bounds_atomic(hwnd.0 as isize, px, py, pw, ph);
+                return Ok(());
+            }
         }
+
+        let _ = win.set_size(LogicalSize::new(target_w, target_h));
+        let _ = win.set_position(LogicalPosition::new(x, y));
     }
     Ok(())
+}
+
+#[tauri::command]
+async fn set_hit_regions(
+    state: State<'_, Arc<AppState>>,
+    regions: Vec<HitRegion>,
+) -> Result<(), String> {
+    if let Ok(mut guard) = state.hit_regions.lock() {
+        *guard = regions;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn show_widget(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("widget") {
+        #[cfg(windows)]
+        if let Ok(hwnd) = win.hwnd() {
+            win_platform::configure_transparent_overlay(hwnd.0 as isize);
+        }
+        let _ = win.show();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_monitor_info(
+    app: AppHandle,
+    point_x: Option<f64>,
+    point_y: Option<f64>,
+) -> Result<MonitorWorkArea, String> {
+    let win = app.get_webview_window("widget");
+    let win_scale = win
+        .as_ref()
+        .and_then(|w| w.scale_factor().ok())
+        .unwrap_or(1.0);
+
+    #[cfg(windows)]
+    {
+        if let (Some(lx), Some(ly)) = (point_x, point_y) {
+            let px = (lx * win_scale).round() as i32;
+            let py = (ly * win_scale).round() as i32;
+            if let Some(info) = win_platform::monitor_work_area_for_point(px, py) {
+                return Ok(info);
+            }
+        }
+        if let Some(ref w) = win {
+            if let Ok(hwnd) = w.hwnd() {
+                if let Some(info) = win_platform::monitor_work_area_for_window(hwnd.0 as isize) {
+                    return Ok(info);
+                }
+            }
+        }
+        if let Some(info) = win_platform::monitor_work_area_for_point(0, 0) {
+            return Ok(info);
+        }
+    }
+
+    Ok(MonitorWorkArea {
+        x: 0.0,
+        y: 0.0,
+        width: 1920.0,
+        height: 1040.0,
+        full_x: 0.0,
+        full_y: 0.0,
+        full_width: 1920.0,
+        full_height: 1080.0,
+        scale_factor: win_scale,
+    })
+}
+
+#[tauri::command]
+async fn begin_widget_drag(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        if !win_platform::is_primary_mouse_button_down() {
+            return Ok(false);
+        }
+        let Some(win) = app.get_webview_window("widget") else {
+            return Ok(false);
+        };
+        let Ok(hwnd) = win.hwnd() else {
+            return Ok(false);
+        };
+        let Some(cursor) = win_platform::get_cursor_pos() else {
+            return Ok(false);
+        };
+        let Some((left, top, _, _)) = win_platform::get_window_rect(hwnd.0 as isize) else {
+            return Ok(false);
+        };
+        let _ = win.set_ignore_cursor_events(false);
+        if let Ok(mut guard) = state.drag_session.lock() {
+            *guard = Some(DragSession {
+                start_cursor: cursor,
+                start_win: (left, top),
+                last_win: (left, top),
+            });
+        }
+        return Ok(true);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, state);
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+async fn show_context_menu(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    is_expanded: bool,
+) -> Result<(), String> {
+    let Some(win) = app.get_webview_window("widget") else {
+        return Ok(());
+    };
+    let (center_mode, glass_theme, edge_enabled) = {
+        let s = state.settings.lock().await;
+        (
+            s.orb_center_display_mode.clone(),
+            s.glass_theme.clone(),
+            s.edge_auto_hide_enabled,
+        )
+    };
+
+    let toggle_label = if is_expanded {
+        "收起为同心圆"
+    } else {
+        "展开额度详情"
+    };
+    let edge_label = if edge_enabled {
+        "关闭贴边自动隐藏"
+    } else {
+        "开启贴边自动隐藏"
+    };
+
+    let item_toggle = MenuItem::with_id(&app, "ctx_toggle_expand", toggle_label, true, None::<&str>)
+        .map_err(|e| e.to_string())?;
+    let item_refresh = MenuItem::with_id(&app, "ctx_refresh", "立即刷新全部平台", true, None::<&str>)
+        .map_err(|e| e.to_string())?;
+
+    let m_low = CheckMenuItem::with_id(
+        &app,
+        "ctx_center_lowestQuota",
+        "最低额度",
+        true,
+        center_mode == "lowestQuota",
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let m_reset = CheckMenuItem::with_id(
+        &app,
+        "ctx_center_soonestReset",
+        "最快倒计时",
+        true,
+        center_mode == "soonestReset",
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let m_clock = CheckMenuItem::with_id(
+        &app,
+        "ctx_center_clock",
+        "桌面时钟",
+        true,
+        center_mode == "clock",
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let m_badge = CheckMenuItem::with_id(
+        &app,
+        "ctx_center_brandBadge",
+        "品牌徽章",
+        true,
+        center_mode == "brandBadge",
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let m_dot = CheckMenuItem::with_id(
+        &app,
+        "ctx_center_minimalDot",
+        "极简留白",
+        true,
+        center_mode == "minimalDot",
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+
+    let center_sub = Submenu::with_items(
+        &app,
+        "多环圆心显示",
+        true,
+        &[&m_low, &m_reset, &m_clock, &m_badge, &m_dot],
+    )
+    .map_err(|e| e.to_string())?;
+
+    let t_auto = CheckMenuItem::with_id(
+        &app,
+        "ctx_theme_auto",
+        "跟随系统",
+        true,
+        glass_theme == "auto" || glass_theme.is_empty(),
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let t_light = CheckMenuItem::with_id(
+        &app,
+        "ctx_theme_frostedLight",
+        "清雅云白",
+        true,
+        glass_theme == "frostedLight",
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let t_mist = CheckMenuItem::with_id(
+        &app,
+        "ctx_theme_softMist",
+        "柔雾冷灰",
+        true,
+        glass_theme == "softMist",
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let t_dark = CheckMenuItem::with_id(
+        &app,
+        "ctx_theme_obsidianDark",
+        "深邃曜石",
+        true,
+        glass_theme == "obsidianDark",
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+
+    let theme_sub = Submenu::with_items(
+        &app,
+        "背景玻璃风格",
+        true,
+        &[&t_auto, &t_light, &t_mist, &t_dark],
+    )
+    .map_err(|e| e.to_string())?;
+
+    let item_dock_r = MenuItem::with_id(&app, "ctx_dock_right", "贴靠屏幕右边缘", true, None::<&str>)
+        .map_err(|e| e.to_string())?;
+    let item_dock_l = MenuItem::with_id(&app, "ctx_dock_left", "贴靠屏幕左边缘", true, None::<&str>)
+        .map_err(|e| e.to_string())?;
+    let item_float_tr = MenuItem::with_id(&app, "ctx_float_tr", "右上悬浮", true, None::<&str>)
+        .map_err(|e| e.to_string())?;
+    let item_edge = MenuItem::with_id(&app, "ctx_toggle_edge", edge_label, true, None::<&str>)
+        .map_err(|e| e.to_string())?;
+    let item_settings = MenuItem::with_id(&app, "ctx_settings", "偏好设置…", true, None::<&str>)
+        .map_err(|e| e.to_string())?;
+    let item_quit = MenuItem::with_id(&app, "ctx_quit", "退出 LumaQuota", true, None::<&str>)
+        .map_err(|e| e.to_string())?;
+
+    let sep1 = PredefinedMenuItem::separator(&app).map_err(|e| e.to_string())?;
+    let sep2 = PredefinedMenuItem::separator(&app).map_err(|e| e.to_string())?;
+
+    let menu = Menu::with_items(
+        &app,
+        &[
+            &item_toggle,
+            &item_refresh,
+            &sep1,
+            &center_sub,
+            &theme_sub,
+            &item_dock_r,
+            &item_dock_l,
+            &item_float_tr,
+            &item_edge,
+            &sep2,
+            &item_settings,
+            &item_quit,
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+
+    state.context_menu_open.store(true, Ordering::SeqCst);
+    let _ = win.set_ignore_cursor_events(false);
+    let win_clone = win.clone();
+    let popup_res = tokio::task::spawn_blocking(move || win_clone.popup_menu(&menu)).await;
+    state.context_menu_open.store(false, Ordering::SeqCst);
+    let _ = app.emit("lumaquota://context-menu-closed", ());
+
+    match popup_res {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 #[tauri::command]
@@ -384,6 +723,9 @@ async fn trigger_test_alert(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 async fn snap_preset(app: AppHandle, preset: String) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("widget") {
+        let _ = win.show();
+    }
     let _ = app.emit("lumaquota://snap-preset", preset);
     Ok(())
 }
@@ -405,6 +747,7 @@ fn open_or_focus_settings(app: &AppHandle) {
         .title("LumaQuota 偏好设置")
         .inner_size(640.0, 580.0)
         .min_inner_size(560.0, 440.0)
+        .theme(Some(Theme::Dark))
         .resizable(true)
         .center()
         .build();
@@ -505,7 +848,7 @@ async fn apply_multi_account_agy(
         .trim()
         .to_string();
 
-    let mut matched_id: Option<String> = None;
+    let mut matched_id: Option<String>;
     let mut newly_bound_id: Option<String> = None;
 
     if !live_email.is_empty() {
@@ -686,24 +1029,25 @@ async fn run_refresh(
     }
 
     // Stagger same-kind requests gently (280ms) to prevent burst 429 on multi-account platforms
+    // Use JoinSet so fast providers stream immediately to the UI without waiting on slower ones!
     let mut kind_counts: HashMap<ProviderKind, u64> = HashMap::new();
-    let mut handles = Vec::new();
+    let mut join_set = tokio::task::JoinSet::new();
     for (cfg, gen) in scheduled {
         let ord = *kind_counts.get(&cfg.kind).unwrap_or(&0);
         kind_counts.insert(cfg.kind.clone(), ord + 1);
         let delay_ms = ord * 280;
         let client = state.client.clone();
-        handles.push(tokio::spawn(async move {
+        join_set.spawn(async move {
             if delay_ms > 0 {
                 tokio::time::sleep(Duration::from_millis(delay_ms)).await;
             }
             let snap = providers::fetch_provider(&client, &cfg).await;
             (cfg.id, gen, snap)
-        }));
+        });
     }
 
-    for h in handles {
-        if let Ok((id, gen, mut snap)) = h.await {
+    while let Some(res) = join_set.join_next().await {
+        if let Ok((id, gen, mut snap)) = res {
             let current_gen = *state.generation.lock().await.get(&id).unwrap_or(&0);
             if current_gen == gen {
                 state.in_flight.lock().await.remove(&id);
@@ -757,40 +1101,47 @@ async fn run_refresh(
                     .collect();
                 if agy_configs.len() >= 2 {
                     apply_multi_account_agy(state, snap, agy_configs).await;
+                    emit_state(app, state).await;
                     continue;
                 }
             }
 
-            let mut map = state.snapshots.lock().await;
-            if snap.status == "error" {
-                if let Some(prev) = map.get(&id) {
-                    if prev.status == "ready" {
-                        let mut preserved = prev.clone();
-                        preserved.name = latest_cfg.name.clone();
-                        preserved.short_code = latest_cfg.short_code.clone();
-                        preserved.glyph = latest_cfg.glyph.clone();
-                        preserved.theme_color = latest_cfg.theme_color.clone();
-                        preserved.account_alias = snap.account_alias.clone();
-                        preserved.is_stale = true;
-                        preserved.is_rate_limited = snap.is_rate_limited;
-                        preserved.extra_note = snap
-                            .status_message
-                            .map(|m| format!("上次缓存 · {}", m.chars().take(36).collect::<String>()));
-                        map.insert(id, preserved);
-                        continue;
+            {
+                let mut map = state.snapshots.lock().await;
+                if snap.status == "error" {
+                    if let Some(prev) = map.get(&id) {
+                        if prev.status == "ready" {
+                            let mut preserved = prev.clone();
+                            preserved.name = latest_cfg.name.clone();
+                            preserved.short_code = latest_cfg.short_code.clone();
+                            preserved.glyph = latest_cfg.glyph.clone();
+                            preserved.theme_color = latest_cfg.theme_color.clone();
+                            preserved.account_alias = snap.account_alias.clone();
+                            preserved.is_stale = true;
+                            preserved.is_rate_limited = snap.is_rate_limited;
+                            preserved.extra_note = snap
+                                .status_message
+                                .map(|m| format!("上次缓存 · {}", m.chars().take(36).collect::<String>()));
+                            map.insert(id, preserved);
+                        } else {
+                            map.insert(id, snap);
+                        }
+                    } else {
+                        map.insert(id, snap);
                     }
+                } else {
+                    if snap.status == "ready" {
+                        let mut cached = state.cached_records.lock().await;
+                        cached.insert(id.clone(), CachedQuotaRecord::from_snapshot(&snap));
+                        save_cached_records(&cached);
+                    }
+                    map.insert(id, snap);
                 }
             }
-            if snap.status == "ready" {
-                let mut cached = state.cached_records.lock().await;
-                cached.insert(id.clone(), CachedQuotaRecord::from_snapshot(&snap));
-                save_cached_records(&cached);
-            }
-            map.insert(id, snap);
+
+            emit_state(app, state).await;
         }
     }
-
-    emit_state(app, state).await;
 }
 
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
@@ -839,9 +1190,15 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 }
             }
             "dock_right" => {
+                if let Some(win) = app.get_webview_window("widget") {
+                    let _ = win.show();
+                }
                 let _ = app.emit("lumaquota://snap-preset", "dockRightEdge");
             }
             "dock_left" => {
+                if let Some(win) = app.get_webview_window("widget") {
+                    let _ = win.show();
+                }
                 let _ = app.emit("lumaquota://snap-preset", "dockLeftEdge");
             }
             "refresh" => {
@@ -877,6 +1234,204 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+fn handle_widget_context_menu_event(app: &AppHandle, id: &str) {
+    match id {
+        "ctx_toggle_expand" => {
+            let _ = app.emit("lumaquota://toggle-expand", ());
+        }
+        "ctx_refresh" => {
+            let app_clone = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let st = app_clone.state::<Arc<AppState>>();
+                run_refresh(&app_clone, &st, None, true).await;
+            });
+        }
+        "ctx_dock_right" => {
+            let _ = app.emit("lumaquota://snap-preset", "dockRightEdge");
+        }
+        "ctx_dock_left" => {
+            let _ = app.emit("lumaquota://snap-preset", "dockLeftEdge");
+        }
+        "ctx_float_tr" => {
+            let _ = app.emit("lumaquota://snap-preset", "topRightFloating");
+        }
+        "ctx_toggle_edge" => {
+            let app_clone = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let st = app_clone.state::<Arc<AppState>>();
+                {
+                    let mut s = st.settings.lock().await;
+                    s.edge_auto_hide_enabled = !s.edge_auto_hide_enabled;
+                    save_settings(&s);
+                }
+                emit_state(&app_clone, &st).await;
+            });
+        }
+        "ctx_settings" => open_or_focus_settings(app),
+        "ctx_quit" => app.exit(0),
+        other if other.starts_with("ctx_center_") => {
+            let mode = other.trim_start_matches("ctx_center_").to_string();
+            let app_clone = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let st = app_clone.state::<Arc<AppState>>();
+                {
+                    let mut s = st.settings.lock().await;
+                    s.orb_center_display_mode = mode;
+                    save_settings(&s);
+                }
+                emit_state(&app_clone, &st).await;
+            });
+        }
+        other if other.starts_with("ctx_theme_") => {
+            let theme = other.trim_start_matches("ctx_theme_").to_string();
+            let app_clone = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let st = app_clone.state::<Arc<AppState>>();
+                {
+                    let mut s = st.settings.lock().await;
+                    s.glass_theme = theme;
+                    save_settings(&s);
+                }
+                emit_state(&app_clone, &st).await;
+            });
+        }
+        _ => {}
+    }
+}
+
+#[cfg(windows)]
+fn spawn_cursor_tracker(app: AppHandle, state: Arc<AppState>) {
+    std::thread::spawn(move || {
+        let mut last_hit = false;
+
+        loop {
+            let Some(win) = app.get_webview_window("widget") else {
+                std::thread::sleep(Duration::from_millis(120));
+                continue;
+            };
+
+            if !win.is_visible().unwrap_or(false) {
+                if let Ok(mut g) = state.drag_session.lock() {
+                    *g = None;
+                }
+                last_hit = false;
+                std::thread::sleep(Duration::from_millis(120));
+                continue;
+            }
+
+            let Ok(hwnd_raw) = win.hwnd() else {
+                std::thread::sleep(Duration::from_millis(60));
+                continue;
+            };
+            let hwnd = hwnd_raw.0 as isize;
+            let actual_ignored = win_platform::is_window_click_through(hwnd);
+
+            // 1. High-frequency 125Hz native Win32 drag tracking
+            let active_drag = state.drag_session.lock().ok().and_then(|g| *g);
+            if let Some(mut sess) = active_drag {
+                if actual_ignored {
+                    let _ = win.set_ignore_cursor_events(false);
+                }
+                if win_platform::is_primary_mouse_button_down() {
+                    if let Some((cx, cy)) = win_platform::get_cursor_pos() {
+                        let nx = sess.start_win.0 + (cx - sess.start_cursor.0);
+                        let ny = sess.start_win.1 + (cy - sess.start_cursor.1);
+                        if (nx, ny) != sess.last_win {
+                            win_platform::set_window_pos_atomic(hwnd, nx, ny);
+                            sess.last_win = (nx, ny);
+                            if let Ok(mut g) = state.drag_session.lock() {
+                                if g.is_some() {
+                                    *g = Some(sess);
+                                }
+                            }
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(8));
+                    continue;
+                } else {
+                    if let Ok(mut g) = state.drag_session.lock() {
+                        *g = None;
+                    }
+                    if let Some((left, top, right, bottom)) = win_platform::get_window_rect(hwnd) {
+                        let cursor = win_platform::get_cursor_pos()
+                            .unwrap_or(((left + right) / 2, (top + bottom) / 2));
+                        let mon = win_platform::monitor_work_area_for_point(cursor.0, cursor.1)
+                            .or_else(|| win_platform::monitor_work_area_for_window(hwnd))
+                            .unwrap_or(MonitorWorkArea {
+                                x: 0.0,
+                                y: 0.0,
+                                width: 1920.0,
+                                height: 1040.0,
+                                full_x: 0.0,
+                                full_y: 0.0,
+                                full_width: 1920.0,
+                                full_height: 1080.0,
+                                scale_factor: win.scale_factor().unwrap_or(1.0),
+                            });
+                        let scale = mon.scale_factor.max(0.5);
+                        let payload = DragEndedPayload {
+                            win_x: left as f64 / scale,
+                            win_y: top as f64 / scale,
+                            win_w: (right - left) as f64 / scale,
+                            win_h: (bottom - top) as f64 / scale,
+                            scale_factor: scale,
+                            monitor: mon,
+                        };
+                        let _ = app.emit("lumaquota://drag-ended", payload);
+                    }
+                    std::thread::sleep(Duration::from_millis(14));
+                    continue;
+                }
+            }
+
+            // 2. Keep interactive while native context menu is tracking
+            if state.context_menu_open.load(Ordering::SeqCst) {
+                if actual_ignored {
+                    let _ = win.set_ignore_cursor_events(false);
+                }
+                std::thread::sleep(Duration::from_millis(24));
+                continue;
+            }
+
+            // 3. Self-healing per-region transparent click-through hit-test
+            let hit_info = (|| -> Option<(bool, f64, f64)> {
+                let (cx, cy) = win_platform::get_cursor_pos()?;
+                let (left, top, right, bottom) = win_platform::get_window_rect(hwnd)?;
+                if cx < left || cx > right || cy < top || cy > bottom {
+                    return Some((false, -1.0, -1.0));
+                }
+                let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
+                let lx = (cx - left) as f64 / scale;
+                let ly = (cy - top) as f64 / scale;
+                let hit = state
+                    .hit_regions
+                    .lock()
+                    .ok()
+                    .map(|regions| regions.iter().any(|r| r.contains(lx, ly)))
+                    .unwrap_or(false);
+                Some((hit, lx, ly))
+            })();
+
+            if let Some((hit, lx, ly)) = hit_info {
+                let want_ignore = !hit;
+                if want_ignore != actual_ignored {
+                    let _ = win.set_ignore_cursor_events(want_ignore);
+                }
+                if hit != last_hit {
+                    last_hit = hit;
+                    if hit {
+                        let _ = app.emit("lumaquota://cursor-entered", CursorPointPayload { x: lx, y: ly });
+                    } else {
+                        let _ = app.emit("lumaquota://cursor-left", ());
+                    }
+                }
+            }
+
+            std::thread::sleep(Duration::from_millis(14));
+        }
+    });
+}
+
 fn main() {
     let client = Client::builder()
         .timeout(Duration::from_secs(15))
@@ -884,6 +1439,7 @@ fn main() {
         .expect("failed to construct HTTP client");
 
     let initial_settings = load_settings();
+    let initial_always_on_top = initial_settings.always_on_top;
     let initial_cached = load_cached_records();
     let mut initial_snapshots: HashMap<String, ProviderQuotaSnapshot> = HashMap::new();
     let agy_count = initial_settings
@@ -915,12 +1471,43 @@ fn main() {
         backoff_until: Mutex::new(HashMap::new()),
         in_flight: Mutex::new(HashSet::new()),
         generation: Mutex::new(HashMap::new()),
+        hit_regions: StdMutex::new(Vec::new()),
+        drag_session: StdMutex::new(None),
+        context_menu_open: AtomicBool::new(false),
     });
 
     tauri::Builder::default()
         .manage(state.clone())
         .setup(move |app| {
             setup_tray(app.handle())?;
+
+            if let Some(win) = app.get_webview_window("widget") {
+                #[cfg(windows)]
+                if let Ok(hwnd) = win.hwnd() {
+                    win_platform::configure_transparent_overlay(hwnd.0 as isize);
+                }
+                let _ = win.set_always_on_top(initial_always_on_top);
+                let _ = win.set_ignore_cursor_events(true);
+
+                let app_for_menu = app.handle().clone();
+                win.on_menu_event(move |_w, event| {
+                    handle_widget_context_menu_event(&app_for_menu, event.id.as_ref());
+                });
+            }
+
+            #[cfg(windows)]
+            spawn_cursor_tracker(app.handle().clone(), state.clone());
+
+            // Safety fallback: show widget if frontend boot takes longer than 2s
+            let app_fallback = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                if let Some(win) = app_fallback.get_webview_window("widget") {
+                    if !win.is_visible().unwrap_or(true) {
+                        let _ = win.show();
+                    }
+                }
+            });
 
             let app_handle = app.handle().clone();
             let bg_state = state.clone();
@@ -943,6 +1530,11 @@ fn main() {
             refresh_unpinned_stale,
             open_terminal_login,
             set_widget_bounds,
+            set_hit_regions,
+            show_widget,
+            get_monitor_info,
+            begin_widget_drag,
+            show_context_menu,
             open_settings_window,
             trigger_test_alert,
             snap_preset,
@@ -950,4 +1542,23 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running LumaQuota");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hit_region_circle_and_rect() {
+        let c = HitRegion::Circle { cx: 100.0, cy: 100.0, r: 50.0 };
+        assert!(c.contains(100.0, 100.0));
+        assert!(c.contains(150.0, 100.0));
+        assert!(!c.contains(140.0, 140.0)); // hypot ~56.57 > 50
+
+        let r = HitRegion::Rect { x: 10.0, y: 20.0, w: 100.0, h: 40.0 };
+        assert!(r.contains(10.0, 20.0));
+        assert!(r.contains(110.0, 60.0));
+        assert!(!r.contains(9.9, 30.0));
+        assert!(!r.contains(50.0, 60.1));
+    }
 }

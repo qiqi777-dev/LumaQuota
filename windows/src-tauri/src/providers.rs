@@ -176,14 +176,27 @@ async fn run_command_with_timeout(
 fn find_agy_binary() -> Option<String> {
     if let Some(home) = dirs::home_dir() {
         for rel in [
+            "AppData/Local/agy/bin/agy.exe",
+            "AppData/Local/agy/bin/agy.cmd",
             ".local/bin/agy.exe",
             ".local/bin/agy.cmd",
             ".local/bin/agy",
             "AppData/Local/Programs/Antigravity/agy.exe",
+            "AppData/Local/Programs/Antigravity/agy.cmd",
         ] {
             let p = home.join(rel);
             if p.is_file() {
                 return Some(p.to_string_lossy().to_string());
+            }
+        }
+    }
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            for name in ["agy.exe", "agy.cmd", "agy.bat", "agy"] {
+                let cand = dir.join(name);
+                if cand.is_file() {
+                    return Some(cand.to_string_lossy().to_string());
+                }
             }
         }
     }
@@ -210,7 +223,14 @@ async fn fetch_antigravity(cfg: &ProviderConfig) -> ProviderQuotaSnapshot {
         }
     };
 
-    let (code, stdout, stderr) = match run_command_with_timeout(&bin, &["usage", "--json"], 15).await {
+    let lower_bin = bin.to_ascii_lowercase();
+    let exec_res = if cfg!(windows) && (lower_bin.ends_with(".cmd") || lower_bin.ends_with(".bat")) {
+        run_command_with_timeout("cmd.exe", &["/C", &bin, "usage", "--json"], 15).await
+    } else {
+        run_command_with_timeout(&bin, &["usage", "--json"], 15).await
+    };
+
+    let (code, stdout, stderr) = match exec_res {
         Ok(res) => res,
         Err(err) => {
             let lower = err.to_lowercase();
@@ -387,6 +407,7 @@ fn parse_agy_json(raw: &str, cfg: &ProviderConfig) -> Option<ProviderQuotaSnapsh
         &[Some(data), command, Some(&root)],
         &["email", "user_email", "account_email", "account", "user"],
     );
+    let credits_note = extract_agy_credits(&[Some(data), command, Some(&root)]);
 
     Some(make_snapshot(
         cfg,
@@ -394,11 +415,33 @@ fn parse_agy_json(raw: &str, cfg: &ProviderConfig) -> Option<ProviderQuotaSnapsh
         None,
         five_hour,
         weekly,
-        None,
+        credits_note,
         plan_name,
         account_email,
         false,
     ))
+}
+
+fn extract_agy_credits(objs: &[Option<&Value>]) -> Option<String> {
+    for opt in objs {
+        let Some(obj) = opt else { continue };
+        for k in ["ai_credits", "aiCredits", "credits"] {
+            if let Some(v) = obj.get(k) {
+                if let Some(sub) = v.as_object() {
+                    if let Some(bal) = json_number(
+                        sub.get("remaining")
+                            .or_else(|| sub.get("balance"))
+                            .or_else(|| sub.get("available")),
+                    ) {
+                        return Some(format!("AI Credits: {}", bal as i64));
+                    }
+                } else if let Some(num) = json_number(Some(v)) {
+                    return Some(format!("AI Credits: {}", num as i64));
+                }
+            }
+        }
+    }
+    None
 }
 
 fn extract_agy_pct(b: &Value) -> Option<f64> {
@@ -413,6 +456,7 @@ fn extract_agy_pct(b: &Value) -> Option<f64> {
         "remainingPercent",
         "remaining_percentage",
         "remaining_pct",
+        "percent_remaining",
     ] {
         if let Some(p) = json_number(b.get(k)) {
             return Some(clamp_pct(p));
@@ -635,9 +679,15 @@ fn resolve_claude_creds(cfg: &ProviderConfig) -> Option<ClaudeCreds> {
     } else {
         dirs::home_dir()?.join(".claude")
     };
-    let path = config_dir.join(".credentials.json");
-    let raw = fs::read_to_string(path).ok()?;
-    parse_claude_creds_json(&raw)
+    for name in [".credentials.json", "credentials.json"] {
+        let path = config_dir.join(name);
+        if let Ok(raw) = fs::read_to_string(path) {
+            if let Some(parsed) = parse_claude_creds_json(&raw) {
+                return Some(parsed);
+            }
+        }
+    }
+    None
 }
 
 // MARK: - 3. GPT / Codex (chatgpt.com/backend-api/wham/usage + isolated local JSONL fallback)
@@ -717,13 +767,17 @@ async fn fetch_codex(client: &Client, cfg: &ProviderConfig) -> ProviderQuotaSnap
                                     .and_then(|v| v.as_str())
                                     .map(|s| s.to_string())
                             });
+                            let extra_note = json
+                                .get("credits")
+                                .and_then(|c| json_number(c.get("balance")))
+                                .map(|bal| format!("Credits: ${:.2}", bal));
                             return make_snapshot(
                                 cfg,
                                 "ready",
                                 None,
                                 primary,
                                 secondary,
-                                None,
+                                extra_note,
                                 plan.or_else(|| Some("Codex".into())),
                                 email,
                                 false,
@@ -1202,6 +1256,10 @@ fn resolve_opencode_key(cfg: &ProviderConfig) -> Option<String> {
         candidates.push(cfg_dir.join("opencode").join("auth.json"));
         candidates.push(cfg_dir.join("opencode").join("opencode.json"));
     }
+    if let Some(local_dir) = dirs::data_local_dir() {
+        candidates.push(local_dir.join("opencode").join("auth.json"));
+        candidates.push(local_dir.join("opencode").join("opencode.json"));
+    }
 
     for p in candidates {
         if let Ok(raw) = fs::read_to_string(p) {
@@ -1376,4 +1434,98 @@ async fn fetch_custom_command(cfg: &ProviderConfig) -> ProviderQuotaSnapshot {
             .map(|s| s.to_string()),
         false,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::normalize_dir_path;
+
+    fn sample_cfg(kind: ProviderKind) -> ProviderConfig {
+        ProviderConfig::defaults()
+            .into_iter()
+            .find(|p| p.kind == kind)
+            .unwrap_or_else(|| ProviderConfig::defaults().remove(0))
+    }
+
+    #[test]
+    fn agy_parses_uuid_buckets_and_zero_one_integers() {
+        let cfg = sample_cfg(ProviderKind::Antigravity);
+        let raw = r#"{
+            "status": "SUCCESS",
+            "command": {
+                "data": {
+                    "user": { "email": "dev@example.com" },
+                    "ai_credits": { "remaining": 420 },
+                    "groups": [{
+                        "name": "Gemini Models",
+                        "buckets": [
+                            {"id": "uuid-1", "window": "weekly", "remaining_fraction": 0},
+                            {"id": "uuid-2", "window": "5h", "remaining_fraction": 1}
+                        ]
+                    }]
+                }
+            }
+        }"#;
+        let snap = parse_agy_json(raw, &cfg).expect("must parse");
+        assert_eq!(snap.status, "ready");
+        assert_eq!(snap.five_hour.as_ref().unwrap().remaining_percent, 100.0);
+        assert_eq!(snap.weekly.as_ref().unwrap().remaining_percent, 0.0);
+        assert_eq!(snap.account_label.as_deref(), Some("dev@example.com"));
+        assert_eq!(snap.extra_note.as_deref(), Some("AI Credits: 420"));
+    }
+
+    #[test]
+    fn json_number_rejects_booleans() {
+        assert_eq!(json_number(Some(&serde_json::json!(false))), None);
+        assert_eq!(json_number(Some(&serde_json::json!(true))), None);
+        assert_eq!(json_number(Some(&serde_json::json!(0))), Some(0.0));
+        assert_eq!(json_number(Some(&serde_json::json!(1))), Some(1.0));
+    }
+
+    #[test]
+    fn codex_jwt_and_window_parsing() {
+        let header = "eyJhbGciOiJub25lIn0";
+        let payload = "eyJlbWFpbCI6InRlYW1AZXhhbXBsZS5jb20iLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjdF85OTkifX0";
+        let auth_json = format!(
+            r#"{{"tokens":{{"access_token":"tok_1","id_token":"{}.{}.sig"}}}}"#,
+            header, payload
+        );
+        let auth = parse_codex_auth_json(&auth_json, None).expect("must parse");
+        assert_eq!(auth.token, "tok_1");
+        assert_eq!(auth.email.as_deref(), Some("team@example.com"));
+        assert_eq!(auth.account_id.as_deref(), Some("acct_999"));
+
+        let w = parse_codex_window(
+            Some(&serde_json::json!({"used_percent": 100, "reset_at": "2026-12-26T05:00:00Z"})),
+            "5h",
+            Utc::now(),
+        )
+        .expect("must parse 0% remaining");
+        assert_eq!(w.remaining_percent, 0.0);
+        assert!(w.reset_iso.is_some());
+    }
+
+    #[test]
+    fn opencode_key_isolation() {
+        let foreign = serde_json::json!({
+            "anthropic": { "api_key": "sk-ant-1234567890123456" },
+            "api_key": "sk-proj-1234567890123456"
+        });
+        assert_eq!(find_opencode_key(&foreign, false), None);
+
+        let nested = serde_json::json!({
+            "provider": { "opencode": { "options": { "apiKey": "oc_sk_unit_test" } } }
+        });
+        assert_eq!(
+            find_opencode_key(&nested, false).as_deref(),
+            Some("oc_sk_unit_test")
+        );
+    }
+
+    #[test]
+    fn normalize_windows_drive_root_preserved() {
+        assert_eq!(normalize_dir_path("C:\\"), "C:\\");
+        assert_eq!(normalize_dir_path("D:\\profiles\\claude-2\\"), "D:\\profiles\\claude-2");
+    }
 }

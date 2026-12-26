@@ -72,6 +72,9 @@ fn default_ui_scale_mode() -> String {
 fn default_orb_center_mode() -> String {
     "lowestQuota".into()
 }
+fn default_glass_theme() -> String {
+    "auto".into()
+}
 
 pub fn normalize_dir_path(raw: &str) -> String {
     let mut trimmed = raw.trim().to_string();
@@ -194,6 +197,8 @@ pub struct LumaQuotaSettings {
     pub ui_scale_mode: String,
     #[serde(default = "default_orb_center_mode")]
     pub orb_center_display_mode: String,
+    #[serde(default = "default_glass_theme")]
+    pub glass_theme: String,
     #[serde(default = "default_true")]
     pub quota_alert_enabled: bool,
     #[serde(default = "default_threshold")]
@@ -222,6 +227,7 @@ impl Default for LumaQuotaSettings {
             always_on_top: true,
             ui_scale_mode: default_ui_scale_mode(),
             orb_center_display_mode: default_orb_center_mode(),
+            glass_theme: default_glass_theme(),
             quota_alert_enabled: true,
             weekly_alert_threshold: 20,
             five_hour_alert_threshold: 20,

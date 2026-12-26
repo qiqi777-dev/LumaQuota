@@ -6,12 +6,13 @@
   <title>LumaQuota 偏好设置</title>
   <style>
     :root {
-      --bg: #141720;
-      --card: rgba(255, 255, 255, 0.055);
-      --border: rgba(255, 255, 255, 0.11);
+      color-scheme: dark;
+      --bg: #1e232e;
+      --card: rgba(255, 255, 255, 0.065);
+      --border: rgba(255, 255, 255, 0.12);
       --accent: #22d3ee;
       --danger: #ff4257;
-      --muted: rgba(255, 255, 255, 0.68);
+      --muted: rgba(255, 255, 255, 0.70);
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -59,6 +60,8 @@
     .btn-primary { background: #0ea5e9; border-color: transparent; }
     .btn-danger { background: #e11d48; border-color: transparent; }
     .content { flex: 1; overflow-y: auto; padding: 16px 18px; }
+    .content::-webkit-scrollbar { width: 6px; }
+    .content::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.18); border-radius: 99px; }
     .section-title { font-size: 12px; font-weight: 700; color: var(--muted); margin: 0 0 8px; }
     .card {
       background: var(--card);
@@ -113,12 +116,17 @@
     .row + .row { border-top: 1px solid rgba(255, 255, 255, 0.08); }
     .desc { font-size: 11px; color: var(--muted); margin-top: 2px; }
     input[type="text"], input[type="password"], select {
-      background: rgba(0, 0, 0, 0.38);
+      background: #1b202d;
       border: 1px solid var(--border);
       border-radius: 7px;
       color: #fff;
       padding: 5px 8px;
       font-size: 12px;
+      color-scheme: dark;
+    }
+    select option {
+      background: #1b202d;
+      color: #fff;
     }
     .swatches { display: flex; gap: 6px; }
     .swatch {
@@ -175,6 +183,7 @@
     let draftCmds = {};
     let draftDirs = {};
     let draftAccIds = {};
+    let draftAliases = {};
     let pendingStateRender = false;
     let focusRenderTimer = null;
     let pointerDownInContent = false;
@@ -398,6 +407,7 @@
             const cmdVal = draftCmds[p.id] ?? p.customCommand ?? "";
             const dirVal = draftDirs[p.id] ?? p.configDir ?? "";
             const accVal = draftAccIds[p.id] ?? p.accountId ?? "";
+            const aliasVal = draftAliases[p.id] ?? p.accountAlias ?? "";
             const supportsDir = ["claude", "codex", "opencodeGo"].includes(p.kind);
             const tokenHint = hasSavedToken
               ? "已安全保存手动 Token（留空保持不变，输入新值可覆盖）"
@@ -417,7 +427,7 @@
                 </div>
                 <div class="row">
                   <span class="desc">账号别名</span>
-                  <input type="text" style="width:180px" placeholder="如 主力 / 团队 / 小号" value="${esc(p.accountAlias || "")}" data-alias="${esc(p.id)}"/>
+                  <input type="text" style="width:180px" placeholder="如 主力 / 团队 / 小号" value="${esc(aliasVal)}" data-alias="${esc(p.id)}"/>
                   <div class="spacer"></div>
                   <span class="desc">品牌配色</span>
                   <div class="swatches">
@@ -461,6 +471,7 @@
         const thresholds = [0, 5, 10, 15, 20, 25, 30, 40, 50, 60, 70, 80];
         const scaleMode = s.uiScaleMode || "auto";
         const centerMode = s.orbCenterDisplayMode || "lowestQuota";
+        const glassTheme = s.glassTheme || "auto";
         el.innerHTML = `
           <div class="section-title">同心圆与分辨率适配</div>
           <div class="card">
@@ -481,12 +492,21 @@
               </select>
             </div>
             <div class="row">
+              <div><div style="font-weight:600">悬浮窗背景玻璃风格</div><div class="desc">浅色网页与桌面推荐「跟随系统」或「清雅云白」，深色桌面推荐「柔雾冷灰」或「深邃曜石」</div></div>
+              <select id="sel-glass-theme">
+                <option value="auto" ${glassTheme === "auto" ? "selected" : ""}>跟随系统（浅/深自适应）</option>
+                <option value="frostedLight" ${glassTheme === "frostedLight" ? "selected" : ""}>清雅云白（浅色柔雾）</option>
+                <option value="softMist" ${glassTheme === "softMist" ? "selected" : ""}>柔雾冷灰（淡雅百搭）</option>
+                <option value="obsidianDark" ${glassTheme === "obsidianDark" ? "selected" : ""}>深邃曜石（经典暗夜）</option>
+              </select>
+            </div>
+            <div class="row">
               <div><div style="font-weight:600">界面字号与分辨率适配</div><div class="desc">自动适配 1080p/1440p 普分屏与 4K/高 DPI 屏，像素对齐保证字体清晰可读</div></div>
               <select id="sel-scale">
                 <option value="auto" ${scaleMode === "auto" ? "selected" : ""}>自动适配</option>
                 <option value="standard" ${scaleMode === "standard" ? "selected" : ""}>标准 100%</option>
                 <option value="comfortable" ${scaleMode === "comfortable" ? "selected" : ""}>舒适 112%</option>
-                <option value="large" ${scaleMode === "large" ? "selected" : ""}>大字 122%</option>
+                <option value="large" ${scaleMode === "large" ? "selected" : ""}>大字 125%</option>
               </select>
             </div>
             <div class="row">
@@ -632,11 +652,18 @@
           commitSettings();
         }
       }));
-      document.querySelectorAll("[data-alias]").forEach((inp) => inp.addEventListener("change", () => {
-        const s = appState.settings;
-        const p = s.providers.find((x) => x.id === inp.dataset.alias);
-        if (p) { p.accountAlias = inp.value.trim().slice(0, 16); commitSettings(); }
-      }));
+      document.querySelectorAll("[data-alias]").forEach((inp) => {
+        inp.addEventListener("input", () => { draftAliases[inp.dataset.alias] = inp.value; });
+        inp.addEventListener("change", () => {
+          const s = appState.settings;
+          const p = s.providers.find((x) => x.id === inp.dataset.alias);
+          if (p) {
+            p.accountAlias = inp.value.trim().slice(0, 16);
+            delete draftAliases[inp.dataset.alias];
+            commitSettings();
+          }
+        });
+      });
       document.querySelectorAll("[data-color]").forEach((sw) => sw.addEventListener("click", () => {
         const s = appState.settings;
         const [id, color] = sw.dataset.color.split(":");
@@ -659,7 +686,8 @@
         if (id in draftCmds) p.customCommand = draftCmds[id];
         if (id in draftDirs) p.configDir = draftDirs[id];
         if (id in draftAccIds) p.accountId = draftAccIds[id].trim();
-        delete draftTokens[id]; delete draftCmds[id]; delete draftDirs[id]; delete draftAccIds[id];
+        if (id in draftAliases) p.accountAlias = draftAliases[id].trim().slice(0, 16);
+        delete draftTokens[id]; delete draftCmds[id]; delete draftDirs[id]; delete draftAccIds[id]; delete draftAliases[id];
         await commitSettings(tokenUpdates);
         appState = await invoke("refresh_provider", { id });
         render();
@@ -696,6 +724,7 @@
         commitSettings();
       }));
       document.getElementById("sel-center-mode")?.addEventListener("change", (e) => { appState.settings.orbCenterDisplayMode = e.target.value; commitSettings(); });
+      document.getElementById("sel-glass-theme")?.addEventListener("change", (e) => { appState.settings.glassTheme = e.target.value; commitSettings(); });
       document.getElementById("sel-scale")?.addEventListener("change", (e) => { appState.settings.uiScaleMode = e.target.value; commitSettings(); });
       document.getElementById("chk-hide-unconf")?.addEventListener("change", (e) => { appState.settings.hideUnconfiguredRings = e.target.checked; commitSettings(); });
       document.getElementById("chk-alert")?.addEventListener("change", (e) => { appState.settings.quotaAlertEnabled = e.target.checked; commitSettings(); });
