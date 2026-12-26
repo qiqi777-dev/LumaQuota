@@ -415,8 +415,10 @@ enum ProviderUtilities {
 
     static func numberValue(_ any: Any?) -> Double? {
         guard let any else { return nil }
-        // Reject JSON booleans (`__NSCFBoolean` bridges to NSNumber/Int/Double!) (R2-BUG-03)
-        if any is Bool { return nil }
+        // CRITICAL: Check exact Swift `Bool.self` (NEVER `any is Bool`, because in Swift Foundation
+        // JSONSerialization `__NSCFNumber(0)` and `__NSCFNumber(1)` bridge to `Bool` -> `is Bool == true`!),
+        // and check `CFBooleanGetTypeID()` on `NSNumber` so JSON `true`/`false` are still strictly rejected!
+        if type(of: any) == Bool.self { return nil }
         if let n = any as? NSNumber {
             if CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }
             return n.doubleValue

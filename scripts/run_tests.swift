@@ -81,6 +81,14 @@ struct LumaQuotaRegressionRunner {
         """
         let userSnap = AntigravityProvider.parseAgyJSON(userEmailJSON, config: cfg)
         check(userSnap?.accountLabel == "nested@example.com", "Extracts nested user.email in Antigravity JSON")
+
+        // 5. JSON integer 1 (100% full) and 0 (0% exhausted) MUST NOT be misclassified as Bool by Foundation NSNumber bridging!
+        let fullAndZeroJSON = """
+        {"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0},{"id":"gemini-5h","window":"5h","remaining_fraction":1}]}]}}}
+        """
+        let fullSnap = AntigravityProvider.parseAgyJSON(fullAndZeroJSON, config: cfg)
+        check(fullSnap?.fiveHour?.remainingPercent == 100.0, "JSON integer remaining_fraction: 1 parses cleanly as 100% (not Bool)")
+        check(fullSnap?.weekly?.remainingPercent == 0.0, "JSON integer remaining_fraction: 0 parses cleanly as 0% (not Bool)")
     }
 
     static func testClaudeParsing() {
