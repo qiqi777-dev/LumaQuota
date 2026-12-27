@@ -3,6 +3,10 @@
 const $ = (id) => document.getElementById(id);
 const { core, event: events, app, window: nativeWindow } = window.__TAURI__ ?? {};
 const schemes = window.matchMedia("(prefers-color-scheme: light)");
+const motion = createMotionController((mode, enabled) => {
+  $("motion-status").hidden = mode !== "auto";
+  $("motion-status").textContent = enabled ? "系统动画已开启" : "系统动画已关闭";
+});
 const DEFAULT_IDS = new Set(["antigravity", "claude", "codex", "opencode-go"]);
 const PLATFORMS = {
   antigravity: { name: "Antigravity", shortCode: "AGY", glyph: "✦", themeColor: "auroraCyan", refreshSeconds: 30 },
@@ -100,10 +104,12 @@ function render(payload) {
   const priorMode = state?.settings.glassTheme;
   state = payload;
   const s = state.settings;
+  motion.setMode(s.motionMode);
   if (!theme || s.glassTheme !== priorMode) applyTheme();
   renderAccounts(s);
   for (const control of document.querySelectorAll("[data-setting]")) {
-    const value = s[control.dataset.setting];
+    const key = control.dataset.setting;
+    const value = key === "motionMode" ? s.motionMode || "auto" : s[key];
     if (control.type === "checkbox") control.checked = value;
     else if (control.type === "radio") control.checked = String(value) === control.value;
     else if (control.value !== String(value)) control.value = value;
@@ -192,6 +198,13 @@ function renderAccounts(s) {
   const list = $("providers");
   list.hidden = !s.providers.length;
   const existing = new Map([...list.children].map(row => [row.dataset.id, row]));
+  // Capture visual positions only when the order changes. The save response
+  // and the broadcast can both arrive during the same move.
+  const positions = new Map();
+  if (motion.enabled && s.providers.some((p, i) => p.id !== list.children[i]?.dataset.id) && list.clientHeight) {
+    for (const row of existing.values()) positions.set(row, row.getBoundingClientRect().top);
+    for (const row of positions.keys()) motion.cancel(row);
+  }
   const active = document.activeElement;
   s.providers.forEach((p, i) => {
     let row = existing.get(p.id);
@@ -228,6 +241,11 @@ function renderAccounts(s) {
   });
   for (const row of existing.values()) row.remove();
   if (active?.isConnected && active !== document.activeElement) active.focus({ preventScroll: true });
+  for (const [row, top] of positions) {
+    if (!row.isConnected) continue;
+    const dy = Math.round(top - row.getBoundingClientRect().top);
+    if (dy) motion.from(row, { transform: `translateY(${dy}px)` }, 240);
+  }
 }
 
 function findProvider(s, id) {
@@ -547,14 +565,32 @@ $("refresh").onclick = handle(async () => {
 });
 
 const tabs = [...document.querySelectorAll("[role=tab]")];
+const tabBar = document.querySelector("[role=tablist]");
+function positionIndicator() {
+  const current = tabBar.querySelector('[aria-selected="true"]');
+  tabBar.style.setProperty("--tab-left", current.offsetLeft + "px");
+  tabBar.style.setProperty("--tab-width", current.offsetWidth + "px");
+}
+new ResizeObserver(positionIndicator).observe(tabBar);
+positionIndicator();
+
 function selectTab(selected) {
+  const previous = tabs.findIndex(tab => tab.getAttribute("aria-selected") === "true");
+  const index = tabs.indexOf(selected);
+  if (index === previous) return;
+  const main = document.querySelector("main");
   for (const tab of tabs) {
     const active = tab === selected;
     tab.setAttribute("aria-selected", active);
     tab.tabIndex = active ? 0 : -1;
     $(tab.getAttribute("aria-controls")).hidden = !active;
   }
-  document.querySelector("main").scrollTop = 0;
+  positionIndicator();
+  main.scrollTop = 0;
+  const offset = index > previous ? 12 : -12;
+  motion.from($(selected.getAttribute("aria-controls")), {
+    opacity: .35, transform: `translateX(${offset}px)`,
+  }, 220);
 }
 tabs.forEach((tab, index) => {
   tab.onclick = () => selectTab(tab);

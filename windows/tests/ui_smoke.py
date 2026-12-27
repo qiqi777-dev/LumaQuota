@@ -33,6 +33,7 @@ window.__TAURI__ = {
   event: {listen: async (n,f) => { handlers[n] = f; }},
   core: {invoke: async (cmd,args) => {
     if (cmd === "get_monitor_info") return {x:0, y:0, width:1920, height:1040, scaleFactor:1};
+    if (cmd === "set_hit_regions") window.hits = args.regions;
     if (cmd === "refresh_all") {
       window.requests = (window.requests || 0) + 1;
       await new Promise(resolve => window.releaseRefresh = resolve);

@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>LumaQuota 偏好设置</title>
   <link rel="stylesheet" href="settings.css">
+  <script defer src="motion.js"></script>
   <script defer src="settings.js"></script>
 </head>
 <body>
@@ -56,6 +57,14 @@
           <select data-setting="uiScaleMode">
             <option value="auto">自动适配</option><option value="standard">标准 100%</option>
             <option value="comfortable">舒适 112%</option><option value="large">大字 125%</option>
+          </select>
+        </label>
+        <label class="row">动画效果
+          <small id="motion-status" hidden></small>
+          <select data-setting="motionMode" aria-label="动画效果">
+            <option value="auto">跟随系统</option>
+            <option value="smooth">流畅动画</option>
+            <option value="reduced">减少动效</option>
           </select>
         </label>
         <label class="row">

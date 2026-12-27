@@ -1556,6 +1556,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn motion_settings_are_backwards_compatible() {
+        use models::MotionMode;
+        let old: LumaQuotaSettings = serde_json::from_str(r#"{"glassTheme":"softMist"}"#).unwrap();
+        assert_eq!(old.motion_mode, MotionMode::Auto);
+        assert_eq!(old.glass_theme, "softMist");
+        let unknown: LumaQuotaSettings =
+            serde_json::from_str(r#"{"motionMode":"future","glassTheme":"softMist"}"#).unwrap();
+        assert_eq!(unknown.motion_mode, MotionMode::Auto);
+        assert_eq!(unknown.glass_theme, "softMist");
+        for name in ["smooth", "reduced", "auto"] {
+            let settings: LumaQuotaSettings =
+                serde_json::from_value(serde_json::json!({"motionMode": name})).unwrap();
+            assert_eq!(serde_json::to_value(settings).unwrap()["motionMode"], name);
+        }
+    }
+
+    #[test]
     fn hit_region_circle_and_rect() {
         let c = HitRegion::Circle { cx: 100.0, cy: 100.0, r: 50.0 };
         assert!(c.contains(100.0, 100.0));

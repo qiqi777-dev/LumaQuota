@@ -1,7 +1,9 @@
 :root {
   color-scheme: dark;
   --ui-scale: 1;
-  --spring: cubic-bezier(.2, .84, .22, 1);
+  --spring: cubic-bezier(.2, .83, .26, 1);
+  --morph: cubic-bezier(.21, .79, .23, 1);
+  --morph-time: 340ms;
   --accent-rgb: 40, 232, 181;
   --fg-primary: #f6f8fc;
   --fg-secondary: #c9d2df;
@@ -95,11 +97,12 @@ button {
   color: inherit;
   background: transparent;
   cursor: pointer;
-  transition: color .14s, background-color .14s, box-shadow .14s;
+  transition: color .14s, background-color .14s, box-shadow .14s, translate .14s var(--spring);
 }
 button:not([hidden]) { display: inline-flex; align-items: center; justify-content: center; }
 button:hover:enabled { background-color: var(--hover); color: var(--fg-primary); }
 button:active:enabled { background-color: var(--active); }
+:root[data-motion="smooth"] button:active:enabled { translate: 0 1px; }
 button:focus-visible { outline: 2px solid var(--action); outline-offset: -2px; }
 button:disabled { cursor: default; opacity: .32; }
 button svg { flex-shrink: 0; }
@@ -142,15 +145,23 @@ button svg { flex-shrink: 0; }
   align-items: center;
 }
 
+/* Let detail text fade before the outer edge sweeps across it. */
+.shell-hover-wrap[data-from="expanded"] {
+  --morph-time: 305ms;
+  --morph: cubic-bezier(.35, .04, .2, 1);
+}
+
 .edge-bridge {
   width: 6px;
   align-self: stretch;
   background: transparent;
   flex-shrink: 0;
+  transition: width var(--morph-time) var(--morph);
 }
 
 .edge-bridge.hidden {
-  display: none;
+  width: 0;
+  pointer-events: none;
 }
 
 /* Unacknowledged quota alerts */
@@ -179,31 +190,39 @@ button svg { flex-shrink: 0; }
   50% { transform: scale(1.18) translateZ(0); opacity: 1.0; }
 }
 
-/*
- * Main Liquid Glass Shell (Zero backdrop-filter, zero mask-composite, and NO forced
- * will-change: transform on text containers so Chromium DirectWrite rasterizes text
- * natively at exact 1:1 integer pixels without subpixel/scale blur!)
- */
+/* Morph the clipping boundary, never scale a bitmap of the panel text.
+   CSS transitions pick up from the current frame on a quick reversal. */
 .shell {
   position: relative;
   z-index: 2;
+  display: grid;
   background: var(--shell-bg);
   border: 1px solid var(--shell-border);
   box-shadow: var(--shell-shadow);
-  overflow: hidden;
+  overflow: clip;
   cursor: pointer;
   transition:
-    width .27s var(--spring),
-    height .27s var(--spring),
-    border-radius .27s var(--spring),
-    transform 0.24s var(--spring),
+    width var(--morph-time) var(--morph),
+    height var(--morph-time) var(--morph),
+    border-radius var(--morph-time) var(--morph),
     border-color 0.22s ease,
     box-shadow 0.22s ease;
 }
 
 .shell:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
-.shell.mode-expanded {
+.shell::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
   background: var(--shell-exp-bg);
+  opacity: 0;
+  transition: opacity .22s ease;
+}
+.shell.mode-expanded::before { opacity: 1; }
+.shell.mode-expanded {
+  --morph-time: 360ms;
+  --morph: cubic-bezier(.18, .81, .23, 1);
   box-shadow: var(--shell-exp-shadow);
 }
 
@@ -227,36 +246,45 @@ button svg { flex-shrink: 0; }
 .layer {
   position: absolute;
   inset: 0;
-  transition: opacity 0.18s ease-out, transform 0.32s var(--spring);
+  transition: opacity .18s ease-out, transform .32s var(--spring);
 }
 
-.layer.inactive {
+/* Keep the dial and sliver at their dock while the panel opens. */
+:is(.anchor-tr, .anchor-br) :is(.orb-layer, .sliver-layer) { margin-left: auto; }
+:is(.anchor-bl, .anchor-br) :is(.orb-layer, .sliver-layer) { margin-top: auto; }
+.layer.inactive, .orb-layer:is(.expanding, .tucking) {
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.11s ease-in-out, transform 0.32s var(--spring);
+  transition: opacity .105s ease-out, transform .24s var(--spring);
 }
 
+.orb-layer {
+  max-width: var(--dial-size);
+  max-height: var(--dial-size);
+}
 .orb-layer.expanding {
-  transform: scale(1.08);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.11s ease-in-out, transform 0.32s var(--spring);
+  transform: scale(.88);
+  transition: opacity .15s ease-in, transform .24s var(--spring);
 }
-
 .orb-layer.tucking {
-  transform: scale(0.36, 0.64);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.11s ease-in-out, transform 0.32s var(--spring);
+  transform: scale(.6, .78);
 }
-
-/* Keep text at native scale, even during the reveal. */
+.mode-orb .orb-layer {
+  transition: opacity .19s ease-out 45ms, transform .32s var(--spring);
+}
+.mode-expanded .expanded-layer {
+  transition: opacity .18s ease-in-out 110ms, transform .23s var(--spring) 110ms;
+}
 .expanded-layer.inactive {
-  transform: translateY(-6px);
+  transform: translateY(-5px);
+  transition: opacity .085s ease-out, transform .15s var(--spring);
 }
+:is(.anchor-bl, .anchor-br) .expanded-layer.inactive { transform: translateY(5px); }
 
 /* Mode 1: Edge Auto-Peek Sliver */
 .sliver-layer {
+  max-width: 12px;
+  max-height: var(--sliver-height);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -317,7 +345,7 @@ button svg { flex-shrink: 0; }
 }
 
 .ring-group.hovered {
-  transform: scale(1.024) translateZ(0);
+  transform: scale(1.032);
 }
 
 .ring-group.dimmed {
@@ -481,11 +509,15 @@ button svg { flex-shrink: 0; }
   border-radius: 19px;
   background: var(--shell-exp-bg);
   box-shadow: var(--shell-exp-shadow);
-  transition: opacity .16s ease-out, transform .24s var(--spring);
+  transition: opacity .2s ease-out, transform .30s var(--spring);
 }
-.drawer.hidden { pointer-events: none; opacity: 0; }
-.drawer.hidden.slide-left { transform: translateX(18px); }
-.drawer.hidden.slide-right { transform: translateX(-18px); }
+.drawer.hidden {
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity .15s ease-in, transform .2s cubic-bezier(.4, 0, .7, .4);
+}
+.drawer.hidden.slide-left { transform: translateX(42px); }
+.drawer.hidden.slide-right { transform: translateX(-42px); }
 .drawer-header, .drawer-title, .drawer-overview-row {
   display: flex;
   align-items: center;
@@ -557,6 +589,9 @@ button svg { flex-shrink: 0; }
 
 /* Expanded panel */
 .expanded-layer {
+  /* Reveal both margins equally, leaving the glyphs at native scale. */
+  inset: auto;
+  place-self: center;
   display: flex;
   flex-direction: column;
   cursor: default;
@@ -713,7 +748,8 @@ button svg { flex-shrink: 0; }
   min-height: 21px;
   font-size: var(--fs-meta);
 }
-.absolute-time .bar-row { grid-template-columns: 3.35em 1fr 3.1em 6.8em; }
+.card-meters .bar-row { transition: grid-template-columns .2s var(--spring); }
+.absolute-time .bar-row { grid-template-columns: 3.35em minmax(28px, 1fr) 3.1em 6.8em; }
 .absolute-time .bar-reset svg { display: none; }
 .bar-label { color: var(--fg-secondary); white-space: nowrap; }
 .bar-track {
@@ -795,8 +831,11 @@ button.bar-reset:not([hidden]) {
 .dense .exp-header { padding-block: 8px; }
 .dense .exp-footer { min-height: 36px; padding-block: 3px 5px; }
 
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { transition: none !important; animation: none !important; }
-  .shell.alert-breathing { border-color: var(--alert-red); }
-  .ring-group.alert-breathing { filter: drop-shadow(0 0 2px var(--alert-red)); }
+:root:not([data-motion="smooth"]) *,
+:root:not([data-motion="smooth"]) *::before,
+:root:not([data-motion="smooth"]) *::after {
+  transition: none !important;
+  animation: none !important;
 }
+:root[data-motion="reduced"] .shell.alert-breathing { border-color: var(--alert-red); }
+:root[data-motion="reduced"] .ring-group.alert-breathing { filter: drop-shadow(0 0 2px var(--alert-red)); }

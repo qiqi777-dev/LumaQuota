@@ -103,6 +103,7 @@
   };
 
   const lightSchemeMedia = window.matchMedia ? window.matchMedia("(prefers-color-scheme: light)") : null;
+  const motion = createMotionController();
 
   const state = {
     settings: null,
@@ -159,6 +160,31 @@
   const sliverEl = document.getElementById("sliver-layer");
   const orbEl = document.getElementById("orb-layer");
   const expandedEl = document.getElementById("expanded-layer");
+
+  function canAnimate() {
+    return motion.enabled && !state.dragging;
+  }
+
+  // New markup is inserted when a provider changes. Capture the current
+  // on-screen fill, including a partially completed sweep, before replacing it.
+  function meterWidths(root) {
+    const widths = new Map();
+    for (const bar of root.querySelectorAll(".bar-fill")) {
+      const track = bar.parentElement.getBoundingClientRect().width;
+      if (track > 0) widths.set(bar.dataset.meter, 100 * bar.getBoundingClientRect().width / track);
+    }
+    return widths;
+  }
+
+  function glideMeters(root, previous, delay = 0) {
+    if (!canAnimate()) return;
+    for (const bar of root.querySelectorAll(".bar-fill")) {
+      const from = previous?.get(bar.dataset.meter) || 0;
+      if (Math.abs(from - parseFloat(bar.style.width)) > .1) {
+        motion.from(bar, { width: from + "%" }, 340, delay);
+      }
+    }
+  }
 
   // Use one icon grid for the widget, including the small drawer controls.
   function icon(paths, size = 16, weight = 1.7) {
@@ -561,23 +587,24 @@
 
   // Click-through regions for the native cursor loop
 
+  // Match the native target throughout a reveal. Measuring the still-growing
+  // element here would pick a different ring under a stationary pointer.
+  function shellLayout(w, h) {
+    const s = state.settings;
+    const gap = currentEdgeGap();
+    const totalWrapW = w + gap.left + gap.right;
+    const wrapLeft = s.anchorRight ? CANVAS_W - SHADOW_MARGIN - totalWrapW : SHADOW_MARGIN;
+    const shellLeft = wrapLeft + gap.left;
+    const shellTop = s.anchorTop ? SHADOW_MARGIN : CANVAS_H - SHADOW_MARGIN - h;
+    return { wrapLeft, shellLeft, shellTop, gap };
+  }
+
   function syncHitRegions() {
     if (!invoke || !state.settings) return;
     const s = state.settings;
     const rings = visibleRings();
     const { w, h } = currentShellSize();
-    const gap = currentEdgeGap();
-
-    const innerMinX = SHADOW_MARGIN;
-    const innerMaxX = CANVAS_W - SHADOW_MARGIN;
-    const innerMinY = SHADOW_MARGIN;
-    const innerMaxY = CANVAS_H - SHADOW_MARGIN;
-
-    const totalWrapW = w + gap.left + gap.right;
-    const wrapLeft = s.anchorRight ? (innerMaxX - totalWrapW) : innerMinX;
-    const shellLeft = wrapLeft + gap.left;
-    const shellTop = s.anchorTop ? innerMinY : (innerMaxY - h);
-
+    const { wrapLeft, shellLeft, shellTop, gap } = shellLayout(w, h);
     const regions = [];
 
     if (state.mode === "orb") {
@@ -1040,8 +1067,10 @@
     }
 
     if (state.lastCenterKey !== html) {
+      const changing = state.lastCenterKey && state.mode === "orb";
       state.lastCenterKey = html;
       centerEl.innerHTML = html;
+      if (changing && canAnimate()) motion.from(centerEl, { opacity: .45, transform: "translateY(3px)" }, 150);
     }
   }
 
@@ -1106,9 +1135,12 @@
     }
   }
 
-  function progress(win, weekly = false) {
+  function progress(win, weekly = false, account = "") {
     if (!win) return "";
-    return `<span class="bar-track" aria-hidden="true"><span class="bar-fill${weekly ? " weekly" : ""}" style="width:${percent(win)}%"></span></span>`;
+    // The overview contains one meter per account. The detail drawer reuses
+    // each period across accounts, so a ring sweep starts at its current fill.
+    const key = (weekly ? "weekly:" : "primary:") + account;
+    return `<span class="bar-track" aria-hidden="true"><span class="bar-fill${weekly ? " weekly" : ""}" data-meter="${escHtml(key)}" style="width:${percent(win)}%"></span></span>`;
   }
 
   function paletteVars(snap) {
@@ -1125,7 +1157,7 @@
     return `<div class="drawer-overview-row" style="${paletteVars(snap)}" title="${escHtml(displayName(snap))}${snap.isStale ? " · 上次缓存" : ""}">
       <span class="drawer-dot"></span>
       <span class="drawer-code">${escHtml(code)}</span>
-      ${data ? `${progress(fh || wk, !fh)}
+      ${data ? `${progress(fh || wk, !fh, snap.id)}
         <strong class="${flags.fh ? "low" : ""}">${fh ? percent(fh) + "%" : "—"}</strong>
         <span class="drawer-week ${flags.wk ? "low" : ""}">${wk ? "周 " + percent(wk) + "%" : "—"}</span>`
         : `<span class="drawer-status ${snap.status === "error" ? "low" : ""}">${shortStatusLabel(snap.status)}</span>`}
@@ -1159,6 +1191,7 @@
 
   function renderDrawer(rings, diameter) {
     const open = state.mode === "orb" && rings.length >= 2 && state.activeDrawer && !state.dragging;
+    const wasOpen = !drawerEl.classList.contains("hidden");
     drawerEl.classList.toggle("hidden", !open);
     drawerEl.inert = !open;
     drawerEl.setAttribute("aria-hidden", String(!open));
@@ -1171,8 +1204,11 @@
     const gap = currentEdgeGap();
     const dm = computeDrawerMetrics(rings, diameter);
     const offset = `${diameter - dm.tuck + (right ? gap.right : gap.left)}px`;
+    // Stay anchored to the same corner while the shell grows or shrinks.
     Object.assign(drawerEl.style, {
-      width: `${dm.totalW}px`, height: `${dm.h}px`, top: `${dm.top}px`,
+      width: `${dm.totalW}px`, height: `${dm.h}px`,
+      top: state.settings.anchorTop ? `${dm.top}px` : "auto",
+      bottom: state.settings.anchorTop ? "auto" : `${diameter - dm.h - dm.top}px`,
       right: right ? offset : "auto", left: right ? "auto" : offset,
       paddingRight: right ? `${dm.tuck + 8}px` : "14px",
       paddingLeft: right ? "14px" : `${dm.tuck + 8}px`,
@@ -1185,19 +1221,30 @@
         <button class="drawer-btn" data-drawer-act="expand" title="展开详情" aria-label="展开详情">${ICON_SVG.expand}</button>
       </div><div class="drawer-content"></div>`;
     }
-    const selected = state.activeDrawer.type === "ring" && rings.find(r => r.id === state.activeDrawer.id);
+    const index = state.activeDrawer.type === "ring" ? rings.findIndex(r => r.id === state.activeDrawer.id) : -1;
+    const selected = rings[index];
     const title = drawerEl.querySelector(".drawer-title");
     const content = drawerEl.querySelector(".drawer-content");
     const header = selected
       ? `<span class="drawer-dot" style="${paletteVars(selected)}"></span><span>${escHtml(displayName(selected))}</span>${selected.isStale ? '<small>缓存</small>' : ""}`
       : "额度总览";
     const rows = selected ? drawerDetail(selected) : rings.map(r => drawerOverviewRow(r, rings)).join("");
-    const key = header + rows;
+    const key = index + "|" + header + rows;
     if (key !== state.drawerKey) {
+      const priorIndex = Number(content.dataset.ring);
+      const switching = wasOpen && priorIndex !== index;
+      const previous = wasOpen && canAnimate() ? meterWidths(content) : null;
       state.drawerKey = key;
+      content.dataset.ring = String(index);
       title.innerHTML = header;
       title.title = selected ? displayName(selected) : "圆环中的账号";
       content.innerHTML = rows;
+      if (switching) {
+        const shift = index > priorIndex ? "translateY(5px)" : "translateY(-5px)";
+        motion.from(title, { opacity: .35, transform: shift }, 155);
+        motion.from(content, { opacity: .38, transform: shift }, 180);
+      }
+      glideMeters(content, previous, wasOpen ? 0 : 30);
     }
     content.style.cssText = selected ? paletteVars(selected) : "";
     updateTimes(content);
@@ -1384,6 +1431,18 @@
     // Reconcile by account so unrelated platform updates leave the other rows,
     // keyboard focus, hover timers and the scroll container intact.
     const old = new Map([...inner.children].map(el => [el._markup, el]));
+    const opening = expandedEl.classList.contains("inactive");
+    const priorRows = new Map();
+    if (canAnimate() && (!opening || Number(getComputedStyle(expandedEl).opacity) > 0)) {
+      const origin = inner.getBoundingClientRect().top;
+      for (const row of inner.querySelectorAll("[data-account]")) {
+        priorRows.set(row.dataset.account, {
+          top: row.getBoundingClientRect().top - origin,
+          meters: meterWidths(row),
+          row,
+        });
+      }
+    }
     const keep = new Set();
     const focus = document.activeElement;
     const focusedRow = focus?.closest("[data-account]");
@@ -1413,12 +1472,28 @@
     const nextH = Math.min(maxExpandedCardHeight(), Math.ceil(headerH + inner.getBoundingClientRect().height + footerH + 2));
     const resized = state.measuredExpandedH !== nextH;
     state.measuredExpandedH = nextH;
-    if (state.mode === "expanded") {
+    // Hold the content at its final size. Only the outer shell is animated,
+    // so wrapping and scrollbar layout don't change on every frame.
+    expandedEl.style.height = `${nextH - 2}px`;
+    // The opening render sets both dimensions and the transition together.
+    if (state.mode === "expanded" && !opening) {
       shellEl.style.height = `${nextH}px`;
       if (resized) syncWindowBounds();
       else syncHitRegions();
     }
     scroll.scrollTop = scrollTop;
+    if (canAnimate()) {
+      const origin = inner.getBoundingClientRect().top;
+      for (const row of inner.querySelectorAll("[data-account]")) {
+        const prior = priorRows.get(row.dataset.account);
+        if (prior?.row === row) continue;
+        if (prior) {
+          const dy = Math.round(prior.top - (row.getBoundingClientRect().top - origin));
+          if (dy) motion.from(row, { transform: `translateY(${dy}px)` }, 240);
+        }
+        glideMeters(row, prior?.meters, opening && !prior ? 125 : 0);
+      }
+    }
     if (focusedRow && focusIndex >= 0 && document.activeElement !== focus) {
       const row = [...keep].find(el => el.dataset.account === focusedRow.dataset.account);
       const buttons = row?.querySelectorAll("button");
@@ -1444,6 +1519,9 @@
         state.showResetTime = !state.showResetTime;
         expandedEl.classList.toggle("absolute-time", state.showResetTime);
         updateTimes(expandedEl);
+        for (const label of expandedEl.querySelectorAll(".bar-reset span")) {
+          motion.from(label, { opacity: .3, transform: "translateY(2px)" }, 165);
+        }
       } else if (btn.dataset.pinId) {
         await toggleRingPin(btn.dataset.pinId);
       } else if (btn.dataset.moveId) {
@@ -1499,6 +1577,8 @@
       r = 20;
     }
 
+    shellEl.style.setProperty("--dial-size", `${d - 2}px`);
+    shellEl.style.setProperty("--sliver-height", `${sH - 2}px`);
     shellEl.style.width = `${w}px`;
     shellEl.style.height = `${h}px`;
     shellEl.style.borderRadius = `${r}px`;
@@ -1520,6 +1600,7 @@
     if (state.mode === nextMode) return;
     cancelHover();
     clearTimeout(state.ackTimer);
+    wrapEl.dataset.from = state.mode;
     state.mode = nextMode;
     if (nextMode !== "orb") {
       state.activeDrawer = null;
@@ -1695,18 +1776,21 @@
     }, 240);
   }
 
-  // Coalesce high-frequency 120Hz+/1000Hz mousemove events cleanly per animation frame!
-  orbEl.addEventListener("mousemove", (e) => {
-    state.lastMouseEvent = e;
+  // During peek the native hit region already covers the dial, but the
+  // element itself may not have reached the cursor yet.
+  function queueOrbHover(clientX, clientY) {
+    if (state.mode !== "orb" || state.dragging || state.isContextMenuOpen) return;
+    state.lastMouseEvent = { clientX, clientY };
     if (state.mouseRafPending) return;
     state.mouseRafPending = true;
     requestAnimationFrame(() => {
       state.mouseRafPending = false;
       const ev = state.lastMouseEvent;
       if (!ev || state.dragging || state.mode !== "orb" || !orbEl._metrics || orbEl._metrics.ringMetrics.length < 2) return;
-      const rect = orbEl.getBoundingClientRect();
       const { cx, cy, ringMetrics, innerR, diameter } = orbEl._metrics;
-      const dist = Math.hypot(ev.clientX - rect.left - cx, ev.clientY - rect.top - cy);
+      const { shellLeft, shellTop } = shellLayout(diameter, diameter);
+      const dx = ev.clientX - shellLeft - cx;
+      const dist = Math.hypot(dx, ev.clientY - shellTop - cy);
 
       let nextTarget = null;
       if (dist < Math.max(11, innerR - 0.5)) {
@@ -1738,7 +1822,7 @@
       cancelHover();
       // Briefly keep the selected account when crossing other rings on the
       // way to the drawer. The opposite half of the dial reacts immediately.
-      const towardDrawer = (ev.clientX - rect.left - cx) * (state.settings.anchorRight ? -1 : 1) > 0;
+      const towardDrawer = dx * (state.settings.anchorRight ? -1 : 1) > 0;
       if (prevKey && towardDrawer && nextTarget.type === "ring") {
         state.pendingHover = nextKey;
         state.hoverTimer = setTimeout(() => {
@@ -1749,6 +1833,10 @@
         selectTarget(nextTarget);
       }
     });
+  }
+
+  window.addEventListener("mousemove", e => {
+    if (!drawerEl.contains(e.target) && !e.buttons) queueOrbHover(e.clientX, e.clientY);
   });
 
   drawerEl.addEventListener("mouseenter", () => {
@@ -1873,6 +1961,7 @@
           return;
         }
         state.settings = payload.settings;
+        motion.setMode(state.settings.motionMode);
         state.snapshots = payload.snapshots || {};
         state.cachedIds = new Set(payload.cachedIds || []);
         evaluateAlerts();
@@ -1900,6 +1989,9 @@
     evaluateAlerts(false);
     await syncWindowBounds();
     render();
+    // Paint the initial layout without a transition from the empty canvas.
+    shellEl.getBoundingClientRect();
+    motion.setMode(state.settings.motionMode);
     await invoke("show_widget").catch(() => {});
 
     if (listen) {
@@ -1932,7 +2024,7 @@
       });
 
       // Native Win32 cursor entry backup: ensures 14px screen-edge sliver peeks reliably even on a single-pixel edge bump!
-      await listen("lumaquota://cursor-entered", () => {
+      await listen("lumaquota://cursor-entered", ({ payload }) => {
         if (state.dragging || state.isContextMenuOpen) return;
         if (state.mode === "sliver") {
           state.isHoverOrb = true;
@@ -1941,6 +2033,8 @@
           state.peekTimer = setTimeout(() => {
             if (state.isHoverOrb && state.mode === "sliver") setMode("orb");
           }, 40);
+        } else if (state.mode === "orb" && payload) {
+          queueOrbHover(payload.x, payload.y);
         }
       });
     }

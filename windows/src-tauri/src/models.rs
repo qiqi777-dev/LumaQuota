@@ -180,6 +180,16 @@ impl ProviderConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum MotionMode {
+    Smooth,
+    Reduced,
+    #[default]
+    #[serde(other)]
+    Auto,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LumaQuotaSettings {
@@ -199,6 +209,8 @@ pub struct LumaQuotaSettings {
     pub orb_center_display_mode: String,
     #[serde(default = "default_glass_theme")]
     pub glass_theme: String,
+    #[serde(default)]
+    pub motion_mode: MotionMode,
     #[serde(default = "default_true")]
     pub quota_alert_enabled: bool,
     #[serde(default = "default_threshold")]
@@ -228,6 +240,7 @@ impl Default for LumaQuotaSettings {
             ui_scale_mode: default_ui_scale_mode(),
             orb_center_display_mode: default_orb_center_mode(),
             glass_theme: default_glass_theme(),
+            motion_mode: MotionMode::Auto,
             quota_alert_enabled: true,
             weekly_alert_threshold: 20,
             five_hour_alert_threshold: 20,

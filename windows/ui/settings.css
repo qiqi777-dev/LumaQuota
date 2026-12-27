@@ -1,5 +1,6 @@
 :root {
   color-scheme: light;
+  --ease-out: cubic-bezier(.2,.8,.2,1);
   --bg: #f5f7fb;
   --card: #fff;
   --fg: #1a2537;
@@ -105,21 +106,22 @@ input:where([type=text],[type=password]):focus, textarea:focus { outline: 2px so
   flex: none; height: 53px; justify-content: space-between;
   padding-inline: max(22px, (100% - 760px) / 2);
 }
-[role=tablist] { gap: 24px; height: 100%; }
+[role=tablist] { gap: 24px; height: 100%; position: relative; }
 button[role=tab] { position: relative; height: 100%; border-radius: 0; padding: 0 2px; font-weight: 600; gap: 7px; }
 button[role=tab]:hover { background: transparent; color: var(--fg); }
 button[role=tab]:focus-visible { outline-offset: -6px; }
 button[role=tab][aria-selected=true] { color: var(--accent); }
-[aria-selected=true]::after {
-  content: ""; position: absolute; inset: auto 0 -1px; border-radius: 2px 2px 0 0;
-  height: 3px; background: var(--accent);
+[role=tablist]::after {
+  content: ""; position: absolute; bottom: -1px; left: 0; border-radius: 2px 2px 0 0;
+  height: 3px; background: var(--accent); width: var(--tab-width); transform: translateX(var(--tab-left));
+  transition: transform .25s var(--ease-out), width .22s var(--ease-out), background-color .18s;
 }
 #refresh { padding-inline: 7px; margin-right: -6px; }
 #refresh[aria-busy=true] i { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 #loading { margin: auto; color: var(--muted); }
 main, .fields { overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--edge) transparent; }
-main { flex: 1; }
+main { flex: 1; overflow-x: hidden; }
 [role=tabpanel] { max-width: 804px; margin: auto; padding: 20px 22px; }
 .heading { gap: 12px; margin-bottom: 15px; }
 #add, #test-alert { margin-left: auto; }
@@ -179,6 +181,10 @@ input[role=switch]:checked::before { transform: translateX(16px); }
 input[role=switch]:hover { filter: brightness(1.07); }
 
 fieldset { border: 0; min-width: 0; }
+#appearance { padding-block: 16px; }
+#appearance :is(h2, legend) { margin-top: 14px; }
+#appearance .row { padding-block: 8px; min-height: 49px; }
+#motion-status { flex: 1; margin: 0; }
 #themes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
 #themes legend { float: left; grid-column: 1/-1; margin-bottom: 0; }
 #themes label, .segments label, #swatches label { position: relative; cursor: pointer; }
@@ -188,15 +194,21 @@ label:has(input[type=radio]:focus-visible) { outline: 2px solid var(--accent); o
 .sample {
   display: grid; place-items: center;
   border-radius: 11px; box-shadow: inset 0 0 0 1px #52698826;
-  height: 80px; margin-bottom: 7px; color: #eff4fd;
+  height: 72px; margin-bottom: 7px; color: #eff4fd;
+  outline: 2px solid transparent; outline-offset: 2px;
+  transition: outline-color .16s, filter .16s;
 }
-.sample svg { width: 86px; height: 52px; filter: drop-shadow(0 2px 4px #14204025); }
+.sample svg {
+  width: 86px; height: 52px; filter: drop-shadow(0 2px 4px #14204025);
+  transition: transform .22s var(--ease-out);
+}
 .sample.auto { background: linear-gradient(118deg,#e3e9f3 50%,#414c60 50%); }
 .sample.frostedLight { background: #e3e9f3; }
 .sample.softMist { background: #637187; }
 .sample.obsidianDark { background: #282f3d; }
 #themes label:has(:checked) { color: var(--accent); font-weight: 600; }
-#themes label:has(:checked) .sample { outline: 2px solid var(--accent); outline-offset: 2px; }
+#themes label:has(:checked) .sample { outline-color: var(--accent); }
+:root[data-motion="smooth"] #themes label:hover .sample svg { transform: translateY(-2px); }
 #themes label:hover .sample { filter: brightness(.96); }
 .rows { padding: 0 17px; }
 .row { min-height: 55px; padding-block: 12px; gap: 16px; justify-content: space-between; }
@@ -268,6 +280,27 @@ textarea { resize: vertical; }
   .fields { gap: 8px; padding-block: 12px; }
   textarea { height: 56px; }
 }
-@media (prefers-reduced-motion: reduce) {
-  *, *::before { animation: none !important; transition: none !important; }
+/* Keep forms and native focus intact, including when a transition is reversed. */
+body, .topbar, .surface, .row, .account, .segments, .segments label, #themes label,
+p, small, .muted, .hint, select, textarea, input:not([role=switch]), #swatches label {
+  transition: background-color .18s, border-color .18s, color .18s, box-shadow .18s;
+}
+dialog, #notice {
+  transition: opacity .16s, translate .21s var(--ease-out),
+    display .21s allow-discrete, overlay .21s allow-discrete;
+}
+dialog::backdrop {
+  transition: opacity .18s, display .18s allow-discrete, overlay .18s allow-discrete;
+}
+dialog:not([open]), #notice[hidden] { opacity: 0; translate: 0 8px; pointer-events: none; }
+dialog:not([open])::backdrop { opacity: 0; pointer-events: none; }
+@starting-style {
+  dialog[open], #notice:not([hidden]) { opacity: 0; translate: 0 12px; }
+  dialog[open]::backdrop { opacity: 0; }
+}
+:root:not([data-motion="smooth"]) *,
+:root:not([data-motion="smooth"]) *::before,
+:root:not([data-motion="smooth"]) *::after,
+:root:not([data-motion="smooth"]) dialog::backdrop {
+  animation: none !important; transition: none !important;
 }
