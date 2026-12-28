@@ -63,6 +63,7 @@ final class FloatingQuotaController {
 
         switch store.visualMode {
         case .expandedCard:
+            store.acknowledgeAllAlerts()
             store.isSortingExpanded = false
             store.expandedSlotHint = nil
             if store.settings.edgeAutoHideEnabled && store.settings.dockedEdge != .none && !store.isHoveringOrb {
@@ -289,6 +290,7 @@ final class FloatingQuotaController {
 
     private func handleHoverTargetChanged(_ target: OrbHoverTarget) {
         guard !store.isDragging, store.visualMode == .compactOrb else { return }
+        let targetChanged = (store.orbHoverTarget != target)
         store.orbHoverTarget = target
 
         if target != .none {
@@ -302,7 +304,9 @@ final class FloatingQuotaController {
             if store.activeDrawerTarget != target {
                 store.activeDrawerTarget = target
             }
-            scheduleHoverAlertAcknowledge(for: target)
+            if targetChanged || alertAckTimer == nil {
+                scheduleHoverAlertAcknowledge(for: target)
+            }
         } else {
             alertAckTimer?.invalidate()
             alertAckTimer = nil
@@ -357,6 +361,10 @@ final class FloatingQuotaController {
             retractTimer = nil
             drawerCloseTimer?.invalidate()
             drawerCloseTimer = nil
+            if store.hasUnacknowledgedAlert && alertAckTimer == nil {
+                let drawerTarget = store.activeDrawerTarget != .none ? store.activeDrawerTarget : store.lastVisibleDrawerTarget
+                scheduleHoverAlertAcknowledge(for: drawerTarget)
+            }
         } else {
             scheduleDrawerCloseIfNeeded()
             scheduleEdgeRetractIfNeeded()
@@ -398,7 +406,9 @@ final class FloatingQuotaController {
         guard store.hasUnacknowledgedAlert else { return }
         alertAckTimer?.invalidate()
         alertAckTimer = scheduleCommonTimer(interval: 0.24) { [weak self] in
-            guard let self, self.isHoveringAnySurface else { return }
+            guard let self else { return }
+            self.alertAckTimer = nil
+            guard self.isHoveringAnySurface else { return }
             switch target {
             case .ring(let id):
                 self.store.acknowledgeAlert(for: id)

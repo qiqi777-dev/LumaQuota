@@ -22,14 +22,15 @@ struct TactileSpringButtonStyle: ButtonStyle {
 
 @MainActor
 final class BreathingPulseState: ObservableObject {
-    @Published var isHigh: Bool = false
+    @Published var isDimmed: Bool = false
     var isCurrentlyActive: Bool = false
     var generation: Int = 0
 }
 
 /// Pure-GPU CoreAnimation 120Hz continuous breathing wrapper.
-/// Isolated from external hover/morph `.animation(..., value:)` modifiers so parent spring transitions
-/// never cancel or freeze the `repeatForever` CALayer opacity animation.
+/// Animates from `maxOpacity` -> `minOpacity` while active so stopping ALWAYS changes opacity
+/// (`minOpacity` -> `1.0`), deterministically replacing & terminating CoreAnimation's `repeatForever`.
+/// Uses macOS 14 scoped `.animation(_:body:)` so parent hover/morph springs never interfere.
 struct PureGPUBreathingView<Content: View>: View {
     let isActive: Bool
     var minOpacity: Double = 0.36
@@ -40,10 +41,19 @@ struct PureGPUBreathingView<Content: View>: View {
     @StateObject private var state = BreathingPulseState()
 
     var body: some View {
+        let lowOpacity = min(0.95, max(0.0, minOpacity))
+        let targetOpacity = state.isDimmed ? lowOpacity : (isActive ? maxOpacity : 1.0)
         content()
-            .opacity(isActive ? (state.isHigh ? maxOpacity : minOpacity) : 1.0)
+            .animation(
+                state.isDimmed
+                    ? .easeInOut(duration: duration).repeatForever(autoreverses: true)
+                    : .easeOut(duration: 0.18)
+            ) { view in
+                view.opacity(targetOpacity)
+            }
             .onAppear { sync(isActive) }
             .onChange(of: isActive) { _, active in sync(active) }
+            .onDisappear { sync(false) }
     }
 
     private func sync(_ active: Bool) {
@@ -55,19 +65,15 @@ struct PureGPUBreathingView<Content: View>: View {
             var resetTx = Transaction()
             resetTx.disablesAnimations = true
             withTransaction(resetTx) {
-                state.isHigh = false
+                state.isDimmed = false
             }
-            // Wait 1 display tick (~20ms) so CoreAnimation commits the initial low-opacity frame before starting `repeatForever`.
+            // Wait 1 display tick (~20ms) so SwiftUI commits the initial maxOpacity frame before starting `repeatForever`.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak state] in
                 guard let state, state.isCurrentlyActive, state.generation == gen else { return }
-                withAnimation(.easeInOut(duration: duration).repeatForever(autoreverses: true)) {
-                    state.isHigh = true
-                }
+                state.isDimmed = true
             }
         } else {
-            withAnimation(.easeOut(duration: 0.20)) {
-                state.isHigh = false
-            }
+            state.isDimmed = false
         }
     }
 }

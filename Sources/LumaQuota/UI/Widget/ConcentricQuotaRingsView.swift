@@ -71,7 +71,6 @@ struct ConcentricQuotaRingsView: View {
                     let isAnyRingFocused = activeRingID != nil
                     let isThisHovered = activeRingID == snap.id
                     let isAlertFlashing = store.isActivelyFlashing(providerID: snap.id)
-                    let isBelowThreshold = store.isBelowUserThreshold(snap)
                     let baseOpacity: Double = isAnyRingFocused ? (isThisHovered ? 1.0 : 0.24) : 1.0
 
                     PureGPUBreathingView(isActive: isAlertFlashing, minOpacity: 0.42, maxOpacity: 1.0) {
@@ -81,7 +80,7 @@ struct ConcentricQuotaRingsView: View {
                             metric: metric,
                             center: center,
                             isHovered: isThisHovered,
-                            isAlertGlowing: isBelowThreshold || isAlertFlashing
+                            isAlertGlowing: isAlertFlashing
                         )
                     }
                     .opacity(isAlertFlashing ? 1.0 : baseOpacity)
@@ -283,12 +282,11 @@ struct ConcentricQuotaRingsView: View {
         if let target = hoveredSnap ?? lowestReadyRingSnapshot {
             let palette = store.resolvedPalette(for: target)
             let isFlashing = store.isActivelyFlashing(providerID: target.id)
-            let isLow = store.isBelowUserThreshold(target)
             let alertRed = Color(red: 1.0, green: 0.36, blue: 0.42)
             let code = store.compactRingCode(for: target, in: snapshots)
             let spacious = hole >= 42
             let pctSize: CGFloat = spacious ? 13.5 : (hole >= 36 ? 11.5 : 10.2)
-            let numColor: Color = (isFlashing || isLow) ? alertRed : .white
+            let numColor: Color = isFlashing ? alertRed : .white
             let subReset: String? = target.fiveHour.flatMap {
                 ResetTimeFormatter.format(date: $0.resetDate, rawText: $0.resetText, compact: true, now: store.now)
             } ?? target.weekly.flatMap {
@@ -525,13 +523,12 @@ struct ConcentricQuotaRingsView: View {
 
     @ViewBuilder
     private func centerMinimalDotComplication(hoveredSnap: ProviderQuotaSnapshot?) -> some View {
-        let hasLowAlert = store.hasUnacknowledgedAlert || snapshots.contains { store.isBelowUserThreshold($0) }
-        if hasLowAlert {
-            PureGPUBreathingView(isActive: store.hasUnacknowledgedAlert, minOpacity: 0.32, maxOpacity: 1.0) {
+        if store.hasUnacknowledgedAlert {
+            PureGPUBreathingView(isActive: true, minOpacity: 0.32, maxOpacity: 1.0) {
                 Circle()
                     .fill(Color(red: 1.0, green: 0.30, blue: 0.38))
-                    .frame(width: store.hasUnacknowledgedAlert ? 6.2 : 5.0, height: store.hasUnacknowledgedAlert ? 6.2 : 5.0)
-                    .shadow(color: Color(red: 1.0, green: 0.25, blue: 0.35).opacity(0.88), radius: store.hasUnacknowledgedAlert ? 4.8 : 2.5)
+                    .frame(width: 6.2, height: 6.2)
+                    .shadow(color: Color(red: 1.0, green: 0.25, blue: 0.35).opacity(0.88), radius: 4.8)
             }
         } else if let hoveredSnap {
             let pal = store.resolvedPalette(for: hoveredSnap)

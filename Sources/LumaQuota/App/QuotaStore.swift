@@ -362,11 +362,56 @@ final class QuotaStore: ObservableObject {
             unacknowledgedAlertKeys.contains { $0.providerID == providerID }
     }
 
-    func evaluateQuotaAlerts(resetAcknowledgements: Bool = false) {
-        if resetAcknowledgements {
-            acknowledgedAlertKeys.removeAll()
+    nonisolated static func computeAlertTransition(
+        monitoredSnapshots: [ProviderQuotaSnapshot],
+        quotaAlertEnabled: Bool,
+        fiveHourThreshold: Int,
+        weeklyThreshold: Int,
+        previousAcknowledged: Set<QuotaAlertKey>,
+        resetAcknowledgements: Bool = false
+    ) -> (acknowledged: Set<QuotaAlertKey>, unacknowledged: Set<QuotaAlertKey>) {
+        guard quotaAlertEnabled else {
+            return ([], [])
         }
-        guard settings.quotaAlertEnabled else {
+
+        let monitoredByID = Dictionary(uniqueKeysWithValues: monitoredSnapshots.map { ($0.id, $0) })
+
+        var currentlyLowKeys = Set<QuotaAlertKey>()
+        for snap in monitoredSnapshots where snap.status.isReady {
+            if fiveHourThreshold > 0, let fh = snap.fiveHour, fh.remainingPercent <= Double(fiveHourThreshold) {
+                currentlyLowKeys.insert(QuotaAlertKey(providerID: snap.id, window: .fiveHour))
+            }
+            if weeklyThreshold > 0, let wk = snap.weekly, wk.remainingPercent <= Double(weeklyThreshold) {
+                currentlyLowKeys.insert(QuotaAlertKey(providerID: snap.id, window: .weekly))
+            }
+        }
+
+        // Only re-arm an acknowledged alert when the account leaves the rings, its threshold is disabled,
+        // or its ready snapshot genuinely recovers above threshold + 2% hysteresis (so transient errors or boundary jitter never re-flash!).
+        let rearmHysteresis = 2.0
+        let nextAcknowledged: Set<QuotaAlertKey> = resetAcknowledgements ? [] : previousAcknowledged.filter { key in
+            guard let snap = monitoredByID[key.providerID] else { return false }
+            guard snap.status.isReady else { return true }
+            switch key.window {
+            case .fiveHour:
+                guard fiveHourThreshold > 0 else { return false }
+                guard let fh = snap.fiveHour else { return true }
+                let cutoff = min(99.5, Double(fiveHourThreshold) + rearmHysteresis)
+                return fh.remainingPercent <= cutoff
+            case .weekly:
+                guard weeklyThreshold > 0 else { return false }
+                guard let wk = snap.weekly else { return true }
+                let cutoff = min(99.5, Double(weeklyThreshold) + rearmHysteresis)
+                return wk.remainingPercent <= cutoff
+            }
+        }
+
+        let nextUnack = currentlyLowKeys.subtracting(nextAcknowledged)
+        return (nextAcknowledged, nextUnack)
+    }
+
+    func evaluateQuotaAlerts(resetAcknowledgements: Bool = false) {
+        if !settings.quotaAlertEnabled {
             unacknowledgedAlertKeys.removeAll()
             acknowledgedAlertKeys.removeAll()
             previewAlertProviderIDs.removeAll()
@@ -379,23 +424,17 @@ final class QuotaStore: ObservableObject {
         let monitoredIDs = Set(monitoredSnapshots.map(\.id))
         previewAlertProviderIDs = previewAlertProviderIDs.intersection(monitoredIDs)
 
-        var currentlyLowKeys = Set<QuotaAlertKey>()
-        for snap in monitoredSnapshots {
-            let state = alertState(for: snap)
-            if state.fiveHourLow {
-                currentlyLowKeys.insert(QuotaAlertKey(providerID: snap.id, window: .fiveHour))
-            }
-            if state.weeklyLow {
-                currentlyLowKeys.insert(QuotaAlertKey(providerID: snap.id, window: .weekly))
-            }
-        }
-
-        // Auto re-arm any window whose quota recovered above threshold or whose account was unpinned/disabled
-        acknowledgedAlertKeys = acknowledgedAlertKeys.intersection(currentlyLowKeys)
-
-        let nextUnack = currentlyLowKeys.subtracting(acknowledgedAlertKeys)
-        if unacknowledgedAlertKeys != nextUnack {
-            unacknowledgedAlertKeys = nextUnack
+        let transition = Self.computeAlertTransition(
+            monitoredSnapshots: monitoredSnapshots,
+            quotaAlertEnabled: settings.quotaAlertEnabled,
+            fiveHourThreshold: settings.fiveHourAlertThreshold,
+            weeklyThreshold: settings.weeklyAlertThreshold,
+            previousAcknowledged: acknowledgedAlertKeys,
+            resetAcknowledgements: resetAcknowledgements
+        )
+        acknowledgedAlertKeys = transition.acknowledged
+        if unacknowledgedAlertKeys != transition.unacknowledged {
+            unacknowledgedAlertKeys = transition.unacknowledged
         }
         onMenuBarUpdate?()
     }

@@ -276,6 +276,77 @@ struct LumaQuotaRegressionRunner {
         let k1 = QuotaAlertKey(providerID: "claude", window: .fiveHour)
         let k2 = QuotaAlertKey(providerID: "claude", window: .weekly)
         check(k1 != k2, "Alert keys distinguish 5h vs weekly independently (BUG-06.3)")
+
+        // Weekly alert triggers <= 20%, stays dismissed across transient errors & +/-1% jitter, re-arms on genuine recovery
+        let cfg = ProviderConfig.defaultProviders[0]
+        let lowWeeklySnap = ProviderUtilities.makeSnapshot(
+            config: cfg,
+            status: .ready,
+            fiveHour: QuotaWindowData(label: "5h", remainingPercent: 85, resetDate: nil, resetText: nil),
+            weekly: QuotaWindowData(label: "周", remainingPercent: 18, resetDate: nil, resetText: nil)
+        )
+        let t1 = QuotaStore.computeAlertTransition(
+            monitoredSnapshots: [lowWeeklySnap],
+            quotaAlertEnabled: true,
+            fiveHourThreshold: 0,
+            weeklyThreshold: 20,
+            previousAcknowledged: []
+        )
+        let wkKey = QuotaAlertKey(providerID: cfg.id, window: .weekly)
+        check(t1.unacknowledged == [wkKey], "Weekly 18% <= 20% triggers unacknowledged weekly alert")
+
+        // After user clicks to acknowledge, repeated poll at 18% MUST NOT re-trigger
+        let ackSet: Set<QuotaAlertKey> = [wkKey]
+        let t2 = QuotaStore.computeAlertTransition(
+            monitoredSnapshots: [lowWeeklySnap],
+            quotaAlertEnabled: true,
+            fiveHourThreshold: 0,
+            weeklyThreshold: 20,
+            previousAcknowledged: ackSet
+        )
+        check(t2.unacknowledged.isEmpty && t2.acknowledged == ackSet, "Dismissed weekly alert stays silent on subsequent low polls")
+
+        // Transient .loading or 20.8% boundary jitter MUST NOT wipe dismissal
+        let loadingSnap = ProviderUtilities.makeSnapshot(config: cfg, status: .loading)
+        let t3 = QuotaStore.computeAlertTransition(
+            monitoredSnapshots: [loadingSnap],
+            quotaAlertEnabled: true,
+            fiveHourThreshold: 0,
+            weeklyThreshold: 20,
+            previousAcknowledged: ackSet
+        )
+        check(t3.acknowledged == ackSet && t3.unacknowledged.isEmpty, "Transient .loading preserves weekly alert dismissal")
+
+        let jitterSnap = ProviderUtilities.makeSnapshot(
+            config: cfg,
+            status: .ready,
+            fiveHour: QuotaWindowData(label: "5h", remainingPercent: 85, resetDate: nil, resetText: nil),
+            weekly: QuotaWindowData(label: "周", remainingPercent: 20.8, resetDate: nil, resetText: nil)
+        )
+        let t4 = QuotaStore.computeAlertTransition(
+            monitoredSnapshots: [jitterSnap],
+            quotaAlertEnabled: true,
+            fiveHourThreshold: 0,
+            weeklyThreshold: 20,
+            previousAcknowledged: ackSet
+        )
+        check(t4.acknowledged == ackSet && t4.unacknowledged.isEmpty, "Small boundary jitter (20.8%) within 2% hysteresis preserves dismissal")
+
+        // Genuine recovery (100% reset) re-arms cleanly
+        let recoveredSnap = ProviderUtilities.makeSnapshot(
+            config: cfg,
+            status: .ready,
+            fiveHour: QuotaWindowData(label: "5h", remainingPercent: 100, resetDate: nil, resetText: nil),
+            weekly: QuotaWindowData(label: "周", remainingPercent: 100, resetDate: nil, resetText: nil)
+        )
+        let t5 = QuotaStore.computeAlertTransition(
+            monitoredSnapshots: [recoveredSnap],
+            quotaAlertEnabled: true,
+            fiveHourThreshold: 0,
+            weeklyThreshold: 20,
+            previousAcknowledged: ackSet
+        )
+        check(t5.acknowledged.isEmpty && t5.unacknowledged.isEmpty, "Genuine weekly recovery to 100% re-arms alert for next cycle")
     }
 
     static func testScreenGeometry() {

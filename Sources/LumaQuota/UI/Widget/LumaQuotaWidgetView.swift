@@ -225,6 +225,11 @@ struct LumaQuotaWidgetView: View {
         )
         .shadow(color: Color.black.opacity(0.28), radius: 12, x: 0, y: 5)
         .contentShape(shape)
+        .onTapGesture {
+            if store.hasUnacknowledgedAlert {
+                store.acknowledgeAllAlerts()
+            }
+        }
         // Strictly attach `.onHover` BEFORE `.padding(...)` so hover area matches ONLY the visible drawer card (BUG-04)!
         .onHover { hovering in
             if hovering && !isOpen { return }
@@ -605,6 +610,12 @@ struct LumaQuotaWidgetView: View {
         .animation(.spring(response: 0.30, dampingFraction: 0.82, blendDuration: 0.10), value: store.expandedCardSize.height)
         .animation(.spring(response: 0.28, dampingFraction: 0.62, blendDuration: 0.10), value: store.isHoveringOrb)
         .contextMenu {
+            if store.hasUnacknowledgedAlert {
+                Button("关闭低额度红光提醒") {
+                    store.acknowledgeAllAlerts()
+                }
+                Divider()
+            }
             Button(isExpanded ? "收起为同心圆" : "展开额度详情") {
                 onToggleExpanded()
             }
